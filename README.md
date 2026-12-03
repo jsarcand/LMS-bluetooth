@@ -5,6 +5,8 @@ The bridge is controllable from
 within the Lyrion interface.
 Many such bridges can be run on the network and the Lyrion plugin will auto-detect these.
 
+A Raspberry Pi holds eight Bluetooth devices on its built-in radio. An extra dongle raises that number. The bridge can be installed on several computers. Turn on at most two audio streams at a time.
+
 Version 0.2.1.
 
 [Lire en français](#français)
@@ -36,6 +38,8 @@ Add `lms-bluetooth.tcz` to `onboot.lst` if it should load at every boot. Load it
 ## Français
 
 Plugin Lyrion. Il tient le registre des dispositifs Bluetooth, de leur platine et du drift. Le bridge est prévenu ensuite. Rien ne se met à jouer.
+
+Un Raspberry Pi garde huit appareils Bluetooth sur sa radio intégrée. Un dongle supplémentaire augmente ce nombre. La passerelle peut être installée sur plusieurs ordinateurs. N’activez que deux flux à la fois.
 
 Version 0.2.1.
 

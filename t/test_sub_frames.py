@@ -22,9 +22,33 @@ class Frames(unittest.TestCase):
         self.assertEqual(parsed["value"], "night")
         self.assertTrue(parsed["ok"])
 
-    def test_negative_level(self):
-        self.assertEqual(H.encode_setting("level", -10), "VOL-10;")
-        self.assertEqual(H.parse_frame("VOL-10;")["value"], -10)
+    def test_progress_snapshot(self):
+        partial = H.progress_body(
+            {"address": "60:EF:AB:27:65:8A"},
+            {"level": 38},
+            ["mode", "phase", "polarity", "lowpass"],
+        )
+        self.assertEqual(partial["settings"]["level"], 38)
+        self.assertTrue(partial["pending"])
+        self.assertFalse(partial["complete"])
+        self.assertFalse(partial["settings_readable"])
+        done = H.progress_body(
+            {"address": "60:EF:AB:27:65:8A"},
+            {"level": 38, "mode": "music", "phase": 20, "polarity": "normal", "lowpass": 80},
+            [],
+        )
+        self.assertFalse(done["pending"])
+        self.assertTrue(done["complete"])
+        self.assertTrue(done["settings_readable"])
+        self.assertEqual(next(iter(H.FIELDS)), "level")
+        self.assertEqual(H.SUBSCRIBE_SETTLE_S, 0.15)
+
+    def test_level_is_zero_to_hundred(self):
+        self.assertEqual(H.encode_setting("level", 38), "VOL38;")
+        self.assertEqual(H.parse_frame("VOL38;")["value"], 38)
+        self.assertTrue(H.parse_frame("VOL38;")["ok"])
+        self.assertEqual(H.parse_frame("VOL0;")["value"], 0)
+        self.assertEqual(H.parse_frame("VOL100;")["value"], 100)
 
     def test_other_fields(self):
         self.assertEqual(H.encode_setting("phase", 180), "PHA180;")
@@ -38,7 +62,7 @@ class Frames(unittest.TestCase):
         self.assertNotIn("token", parsed)
 
     def test_rejects_out_of_range_and_unknown(self):
-        for setting, value in (("level", -41), ("level", 13), ("phase", 181), ("lowpass", 34), ("mode", "party")):
+        for setting, value in (("level", -1), ("level", 101), ("phase", 181), ("lowpass", 34), ("mode", "party")):
             with self.assertRaises(ValueError):
                 H.encode_setting(setting, value)
         self.assertFalse(H.parse_frame("LPF200;")["ok"])

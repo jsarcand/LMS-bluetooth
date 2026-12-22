@@ -34,8 +34,17 @@ my %ERRORS = (
 	duplicate_device => 'PLUGIN_BLUETOOTH_ERR_DUP',
 	unknown_device  => 'PLUGIN_BLUETOOTH_ERR_DEVICE',
 	unknown_link    => 'PLUGIN_BLUETOOTH_ERR_LINK',
+	endpoint        => 'PLUGIN_BLUETOOTH_ERR_ENDPOINT',
 	unknown_bridge  => 'PLUGIN_BLUETOOTH_ERR_BRIDGE',
 	bridge_in_use   => 'PLUGIN_BLUETOOTH_ERR_BRIDGE_USED',
+	bad_address     => 'PLUGIN_BLUETOOTH_ERR_ADDRESS',
+	bad_profile     => 'PLUGIN_BLUETOOTH_ERR_PROFILE',
+	bad_setting     => 'PLUGIN_BLUETOOTH_ERR_SETTING',
+	unsupported_profile => 'PLUGIN_BLUETOOTH_ERR_SUB_PROFILE',
+	missing_helper  => 'PLUGIN_BLUETOOTH_ERR_HELPER',
+	no_readback     => 'PLUGIN_BLUETOOTH_ERR_SUB_ANSWER',
+	bad_url         => 'PLUGIN_BLUETOOTH_ERR_URL',
+	bad_token       => 'PLUGIN_BLUETOOTH_ERR_TOKEN',
 );
 
 sub getDisplayName { 'PLUGIN_BLUETOOTH' }
@@ -44,9 +53,12 @@ sub initPlugin {
 	my $class = shift;
 
 	$prefs->init({
-		bridges => [],
-		devices => [],
-		links   => [],
+		bridges       => [],
+		devices       => [],
+		links         => [],
+		voice_enabled => 0,
+		voice_url     => Plugins::Bluetooth::Registry::voice_url_default(),
+		voice_token   => '',
 	});
 
 	$class->SUPER::initPlugin(
@@ -58,6 +70,12 @@ sub initPlugin {
 		is_app => 0,
 	);
 	Slim::Utils::Log->setLogLevelForCategory('plugin.bluetooth', 'INFO');
+	# Material reads this icon name. MTL_icon_bluetooth becomes the bluetooth glyph.
+	if (main::WEBUI) {
+		Slim::Web::Pages->addPageLinks('icons', {
+			$class->getDisplayName => 'html/images/MTL_icon_bluetooth.png',
+		});
+	}
 	require Slim::Utils::Timers;
 	# No scan at startup. A scan runs only while the Bluetooth menu is open.
 	_stop_le_scan();
@@ -100,6 +118,18 @@ sub initPlugin {
 		[0, 0, 1, \&_cmdDrift]
 	);
 	Slim::Control::Request::addDispatch(
+		['bluetooth', 'endpoint', 'open', '_id'],
+		[0, 0, 1, \&_cmdEndpointOpen]
+	);
+	Slim::Control::Request::addDispatch(
+		['bluetooth', 'endpoint', 'close', '_id'],
+		[0, 0, 1, \&_cmdEndpointClose]
+	);
+	Slim::Control::Request::addDispatch(
+		['bluetooth', 'endpoint', 'wake', '_id', '_wake'],
+		[0, 0, 1, \&_cmdEndpointWake]
+	);
+	Slim::Control::Request::addDispatch(
 		['bluetooth', 'page'],
 		[0, 1, 1, \&_cmdPage]
 	);
@@ -137,13 +167,27 @@ sub initPlugin {
 	# AVRCP titles are read in another process. This thread only stats a file.
 	_start_meta_watcher();
 	_arm_meta_poll();
+	# Headphone buttons are delivered to the AVRCP player in that process.
+	_start_keys_watcher();
+	# Voice audio stays off until the settings page turns it on.
+	_sync_voice();
+
+	# Headphone and speaker players follow the radio. This thread only reads files and pids.
+	Slim::Control::Request::subscribe(\&_onEndpointPower, [['power']]);
+	Slim::Control::Request::subscribe(\&_onEndpointClient, [['client'], ['new']]);
+	_arm_endpoint_watch();
 }
 
 sub shutdownPlugin {
 	Slim::Control::Request::unsubscribe(\&_onPlaylistEvent);
 	Slim::Control::Request::unsubscribe(\&_onMixerVolume);
+	Slim::Control::Request::unsubscribe(\&_onEndpointPower);
+	Slim::Control::Request::unsubscribe(\&_onEndpointClient);
+	_stop_endpoint_watch();
 	_reap_arecord();
 	_stop_meta_watcher();
+	_stop_keys_watcher();
+	_stop_voice_helper();
 }
 
 sub webPages {
@@ -284,7 +328,18 @@ sub _page_json {
 		$names{ $player->{id} } = $player->{name};
 	}
 	my $state = state();
-	my $cards = Plugins::Bluetooth::Registry::cards($state, \%names);
+	my $opened = Plugins::Bluetooth::Registry::ensure_endpoints($state);
+	if (@$opened) {
+		commit($state);
+		$log->info('endpoint opened ' . join(',', @$opened));
+		_endpoint_apply();
+	}
+	my %live;
+	for my $device (@{ $state->{devices} || [] }) {
+		next unless $device && $device->{id};
+		$live{$device->{id}} = _bt_connected($device->{address} || '') ? 1 : 0;
+	}
+	my $cards = Plugins::Bluetooth::Registry::cards($state, \%names, \%live);
 	my $client = ($request && $request->can('client')) ? $request->client : undef;
 	_mark_active($cards, $client ? $client->id : '');
 	my $payload = {
@@ -406,6 +461,27 @@ sub _cmdDrift {
 	});
 }
 
+sub _cmdEndpointOpen {
+	my $request = shift;
+	$request->setStatusProcessing();
+	_change($request, 'open_endpoint', { id => $request->getParam('_id') });
+}
+
+sub _cmdEndpointClose {
+	my $request = shift;
+	$request->setStatusProcessing();
+	_change($request, 'close_endpoint', { id => $request->getParam('_id') });
+}
+
+sub _cmdEndpointWake {
+	my $request = shift;
+	$request->setStatusProcessing();
+	_change($request, 'set_wake', {
+		id   => $request->getParam('_id'),
+		wake => $request->getParam('_wake'),
+	});
+}
+
 sub _change {
 	my ($request, $action, $fields) = @_;
 	my $state = state();
@@ -416,6 +492,7 @@ sub _change {
 	}
 	commit($state);
 	_trace($action, $result);
+	_after_endpoint($action, $result);
 	my $pushed = _push_bridge($state, $action, $result);
 	if (!$pushed) {
 		_finish($request, $result);
@@ -452,18 +529,38 @@ sub apply_form {
 	elsif ($action eq 'remove_bridge') {
 		$result = Plugins::Bluetooth::Registry::remove_bridge($state, $fields->{bt_id});
 	}
-	elsif ($action eq 'add_device' || $action eq 'remove_device' || $action eq 'attach' || $action eq 'detach' || $action eq 'drift') {
-		$result = _mutate($state, $action, {
+	elsif ($action eq 'add_device' || $action eq 'remove_device' || $action eq 'attach' || $action eq 'detach' || $action eq 'drift'
+		|| $action eq 'open_endpoint' || $action eq 'close_endpoint' || $action eq 'set_wake' || $action eq 'update_device') {
+		if ($action eq 'add_device') {
+			if ((!defined $fields->{bt_address} || $fields->{bt_address} eq '')
+				&& ($fields->{bt_id} || '') =~ /^[0-9A-Fa-f:]{17}$/) {
+				$fields->{bt_address} = uc $fields->{bt_id};
+			}
+			if ((!defined $fields->{bt_profile} || $fields->{bt_profile} eq '')
+				&& lc($fields->{bt_role} || '') eq 'subwoofer') {
+				$fields->{bt_profile} = ($fields->{bt_name} || '') =~ /svs/i ? 'svs' : 'anthem-sub';
+			}
+		}
+		my $spec = {
 			id        => $fields->{bt_id},
 			name      => $fields->{bt_name},
 			role      => $fields->{bt_role},
-			bridge_id => $fields->{bt_bridge},
-			address   => $fields->{bt_address},
-			profile   => $fields->{bt_profile},
 			device_id => $fields->{bt_id},
 			player_id => $fields->{bt_player},
 			drift_ms  => $fields->{bt_drift},
-		});
+			wake      => $fields->{bt_wake},
+		};
+		if ($action eq 'add_device') {
+			$spec->{bridge_id} = $fields->{bt_bridge};
+			$spec->{address} = $fields->{bt_address};
+			$spec->{profile} = $fields->{bt_profile};
+		}
+		elsif ($action eq 'update_device') {
+			$spec->{bridge_id} = $fields->{bt_bridge} if exists $fields->{bt_bridge};
+			$spec->{address} = $fields->{bt_address} if exists $fields->{bt_address};
+			$spec->{profile} = $fields->{bt_profile} if exists $fields->{bt_profile};
+		}
+		$result = _mutate($state, $action, $spec);
 		if ($action eq 'add_device' && $result->{ok} && $fields->{bt_player}) {
 			my $link = Plugins::Bluetooth::Registry::attach($state, {
 				device_id => $result->{device}{id},
@@ -473,12 +570,36 @@ sub apply_form {
 			$result->{link} = $link->{link} if $link->{ok};
 		}
 	}
+	elsif ($action eq 'use_input') {
+		return use_input($fields->{bt_id}, $fields->{bt_player});
+	}
+	elsif ($action eq 'sub_set') {
+		return apply_sub_setting({
+			device  => $fields->{bt_id},
+			setting => $fields->{bt_setting},
+			value   => $fields->{bt_value},
+		});
+	}
+	elsif ($action eq 'sub_read') {
+		return read_sub($fields->{bt_id});
+	}
+	elsif ($action eq 'sub_close') {
+		return close_sub_link($fields->{bt_id});
+	}
+	elsif ($action eq 'save_voice') {
+		return save_voice($fields);
+	}
 	else {
 		return { ok => 0, error => 'bad_id' };
 	}
 
 	commit($state) if $result->{ok};
 	_trace($action, $result) if $result->{ok};
+	_after_endpoint($action, $result);
+	if ($result->{ok} && $action eq 'update_device' && $result->{address_changed}
+		&& $result->{device} && $result->{device}{endpoint}) {
+		_endpoint_apply();
+	}
 	if ($result->{ok}) {
 		my $pushed = _push_bridge($state, $action, $result);
 		$pushed->(sub {
@@ -519,6 +640,18 @@ sub _mutate {
 		return Plugins::Bluetooth::Registry::set_drift(
 			$state, $fields->{device_id}, $fields->{player_id}, $fields->{drift_ms}
 		);
+	}
+	if ($action eq 'open_endpoint') {
+		return Plugins::Bluetooth::Registry::open_endpoint($state, $fields->{id} || $fields->{device_id});
+	}
+	if ($action eq 'close_endpoint') {
+		return Plugins::Bluetooth::Registry::close_endpoint($state, $fields->{id} || $fields->{device_id});
+	}
+	if ($action eq 'set_wake') {
+		return Plugins::Bluetooth::Registry::set_wake($state, $fields->{id} || $fields->{device_id}, $fields->{wake});
+	}
+	if ($action eq 'update_device') {
+		return Plugins::Bluetooth::Registry::update_device($state, $fields);
 	}
 	return { ok => 0, error => 'bad_id' };
 }
@@ -587,7 +720,7 @@ sub _push_bridge {
 
 my %SUB_FIELDS = (
 	mode => { kind => 'choice', values => { music => 1, movie => 1, night => 1 } },
-	level => { kind => 'int', min => -40, max => 12 },
+	level => { kind => 'int', min => 0, max => 100 },
 	phase => { kind => 'int', min => 0, max => 180 },
 	polarity => { kind => 'choice', values => { normal => 1, inverted => 1 } },
 	lowpass => { kind => 'int', min => 35, max => 120 },
@@ -617,9 +750,9 @@ sub _register_scene_modules {
 			]},
 		},
 		{
-			id => 'bluetooth.sub.level', title => 'Niveau du caisson', desc => 'De -40 à 12.',
+			id => 'bluetooth.sub.level', title => 'Niveau du caisson', desc => 'De 0 à 100.',
 			setting => 'level',
-			field => { id => 'value', type => 'number', label => 'Niveau', min => -40, max => 12 },
+			field => { id => 'value', type => 'number', label => 'Niveau', min => 0, max => 100 },
 		},
 		{
 			id => 'bluetooth.sub.phase', title => 'Phase du caisson', desc => 'De 0 à 180 degrés.',
@@ -696,35 +829,36 @@ sub _mark_active {
 	}
 }
 
-sub _cmdInputUse {
-	my $request = shift;
-	my $client = $request->client;
-	my $id = $request->getParam('_id') || '';
-	if (!$client || $id eq '') {
-		$request->setStatusBadParams();
-		return;
-	}
+# Play one linked input on a chosen player. The settings page passes the
+# player id. The CLI passes the client that sent the command.
+sub use_input {
+	my ($id, $player_id) = @_;
+	$id = '' unless defined $id;
+	$player_id = '' unless defined $player_id;
+	$id =~ s/^\s+|\s+$//g;
+	$player_id =~ s/^\s+|\s+$//g;
+	return { ok => 0, error => 'bad_id' } if $id eq '';
+	return { ok => 0, error => 'bad_player' } if $player_id eq '';
 	my $state = state();
 	my $device = _device_by_id($state, $id);
-	my $player_id = lc $client->id;
+	return { ok => 0, error => 'unknown_device' }
+		unless $device && ($device->{role} || '') eq 'input';
+	my $want = lc $player_id;
 	my $linked = 0;
-	if ($device && ($device->{role} || '') eq 'input') {
-		for my $link (@{ $state->{links} || [] }) {
-			$linked = 1 if lc($link->{device_id} || '') eq lc($device->{id})
-				&& lc($link->{player_id} || '') eq $player_id;
-		}
+	for my $link (@{ $state->{links} || [] }) {
+		$linked = 1 if lc($link->{device_id} || '') eq lc($device->{id})
+			&& lc($link->{player_id} || '') eq $want;
 	}
-	if (!$linked) {
-		$request->addResult('ok', 0);
-		$request->addResult('error', 'unknown_link');
-		$request->setStatusDone();
-		return;
-	}
+	return { ok => 0, error => 'unknown_link' } unless $linked;
+	my $client = eval { Slim::Player::Client::getClient($player_id) };
+	$client = eval { Slim::Player::Client::getClient($want) } unless $client;
+	return { ok => 0, error => 'bad_player' } unless $client;
+	my $player_key = lc($client->id || $want);
 	my $active = $prefs->get('active_input') || {};
 	$active = {} unless ref $active eq 'HASH';
-	$active->{$player_id} = $device->{id};
+	$active->{$player_key} = $device->{id};
 	$prefs->set('active_input', $active);
-	$log->info('input use name=' . ($device->{name} || '') . ' player=' . $player_id);
+	$log->info('input use name=' . ($device->{name} || '') . ' player=' . $player_key);
 	# Raw PCM with a short arecord period. The btin handler also asks the
 	# player to start after 32 KB, so a live source does not keep the
 	# several-second remote buffer used for files.
@@ -734,9 +868,27 @@ sub _cmdInputUse {
 	_stop_le_scan();
 	_reap_arecord($mac);
 	Slim::Control::Request::executeRequest($client, ['playlist', 'play', $url, $device->{name} || 'Bluetooth']);
-	$log->info('input play url=' . $url . ' player=' . $player_id);
+	$log->info('input play url=' . $url . ' player=' . $player_key);
+	return { ok => 1, notice => 'input', url => $url };
+}
+
+sub _cmdInputUse {
+	my $request = shift;
+	my $client = $request->client;
+	my $id = $request->getParam('_id') || '';
+	if (!$client || $id eq '') {
+		$request->setStatusBadParams();
+		return;
+	}
+	my $result = use_input($id, $client->id);
+	if (!$result->{ok}) {
+		$request->addResult('ok', 0);
+		$request->addResult('error', $result->{error} || 'error');
+		$request->setStatusDone();
+		return;
+	}
 	$request->addResult('ok', 1);
-	$request->addResult('url', $url);
+	$request->addResult('url', $result->{url} || '');
 	$request->setStatusDone();
 }
 
@@ -852,6 +1004,80 @@ sub sub_settings_for {
 	return \%out;
 }
 
+# Stored subwoofer values for the settings page. A finished helper file is
+# shown when it is already there. This does not start a BLE read.
+sub sub_panel {
+	my ($device) = @_;
+	return unless $device && ($device->{role} || '') eq 'subwoofer';
+	my $settings = sub_settings_for($device->{id});
+	my %panel = (
+		mode      => $settings->{mode},
+		level     => $settings->{level},
+		phase     => $settings->{phase},
+		polarity  => $settings->{polarity},
+		lowpass   => $settings->{lowpass},
+		source    => 'stored',
+		readable  => _is_anthem_sub($device) ? 1 : 0,
+		connected => 0,
+		pending   => 0,
+		error     => '',
+		model     => '',
+	);
+	return \%panel unless $panel{readable};
+	my $mac = uc($device->{address} || $device->{id} || '');
+	return \%panel unless $mac =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+	my ($dest) = _ble_paths('read', $mac, '');
+	my $live = _read_ble_json($dest);
+	return \%panel unless $live && ref $live eq 'HASH';
+	if ($live->{ok} && ref $live->{settings} eq 'HASH') {
+		for my $key (qw(mode level phase polarity lowpass)) {
+			my $value = _accept_setting($key, $live->{settings}{$key});
+			$panel{$key} = $value if defined $value;
+		}
+		$panel{source} = _sub_read_complete($live) ? 'live' : 'partial';
+	}
+	$panel{connected} = ($live->{ok} || $live->{connected}) ? 1 : 0;
+	$panel{pending} = $live->{pending} ? 1 : 0;
+	if ($live->{error} && $live->{error} ne 'pending') {
+		$panel{error} = $live->{error};
+	}
+	$panel{model} = $live->{model} if $live->{model};
+	return \%panel;
+}
+
+# One explicit read. The helper runs beside Lyrion and returns at once.
+sub read_sub {
+	my ($id) = @_;
+	my $device = _device_by_id(state(), $id);
+	return { ok => 0, error => 'unknown_device' }
+		unless $device && ($device->{role} || '') eq 'subwoofer';
+	return { ok => 0, error => 'unsupported_profile' } unless _is_anthem_sub($device);
+	my $live = _sub_live_for($device);
+	if ($live && $live->{error} && $live->{error} eq 'missing_helper') {
+		return { ok => 0, error => 'missing_helper' };
+	}
+	my $settings = sub_settings_for($device->{id});
+	_merge_sub_read($device->{id}, $settings, $live) if $live;
+	my $pending = ($live && _sub_read_complete($live)) ? 0 : 1;
+	return { ok => 1, pending => $pending };
+}
+
+# Release the helper link. Nothing is written to the subwoofer.
+sub close_sub_link {
+	my ($id) = @_;
+	my $want = defined $id ? $id : '';
+	$want =~ s/^\s+|\s+$//g;
+	my $seen = 0;
+	for my $device (@{ state()->{devices} || [] }) {
+		next unless $device && ($device->{role} || '') eq 'subwoofer';
+		next if $want ne '' && lc($device->{id} || '') ne lc $want;
+		$seen = 1;
+		_sub_ble_release($device->{address} || $device->{id});
+	}
+	return { ok => 0, error => 'unknown_device' } if $want ne '' && !$seen;
+	return { ok => 1, notice => 'sub_closed' };
+}
+
 # Subs linked to the client player, with their settings.
 # [playerid, ["bluetooth","sub","settings"]]
 sub _cmdSubSettings {
@@ -875,8 +1101,7 @@ sub _cmdSubSettings {
 			$live = _sub_live_for($device);
 			_merge_sub_read($device->{id}, $settings, $live);
 		}
-		my $missing = ($live && ref $live->{missing} eq 'ARRAY') ? $live->{missing} : [];
-		my $complete = ($live && $live->{ok} && $live->{complete} && !@$missing) ? 1 : 0;
+		my $complete = _sub_read_complete($live) ? 1 : 0;
 		$request->addResultLoop('sub_loop', $i, 'id', $device->{id});
 		$request->addResultLoop('sub_loop', $i, 'name', $device->{name} || $device->{id});
 		for my $key (qw(mode level phase polarity lowpass)) {
@@ -884,8 +1109,10 @@ sub _cmdSubSettings {
 			$value = $value + 0 if $SUB_FIELDS{$key}{kind} eq 'int';
 			$request->addResultLoop('sub_loop', $i, $key, $value);
 		}
+		my $pending = ($live && $live->{pending} && !$complete) ? 1 : 0;
 		$request->addResultLoop('sub_loop', $i, 'sent', 0);
 		$request->addResultLoop('sub_loop', $i, 'live', $complete);
+		$request->addResultLoop('sub_loop', $i, 'pending', $pending);
 		$request->addResultLoop('sub_loop', $i, 'source', $complete ? 'live' : 'stored');
 		$request->addResultLoop('sub_loop', $i, 'settings_readable', $complete);
 		if ($live && $live->{ok}) {
@@ -899,7 +1126,9 @@ sub _cmdSubSettings {
 		} else {
 			$request->addResultLoop('sub_loop', $i, 'connected', ($live && $live->{connected}) ? 1 : 0);
 			$request->addResultLoop('sub_loop', $i, 'bridge', 'pi-ble');
-			$request->addResultLoop('sub_loop', $i, 'bridge_error', $live->{error}) if $live && $live->{error};
+			if ($live && $live->{error} && $live->{error} ne 'pending') {
+				$request->addResultLoop('sub_loop', $i, 'bridge_error', $live->{error});
+			}
 		}
 		$i++;
 	}
@@ -964,6 +1193,25 @@ sub _ble_paths {
 	return ($base . '.json', $base . '.json.next');
 }
 
+sub _ble_prog_path {
+	my ($mac) = @_;
+	return '/tmp/lyrion-sub-ble-prog-' . uc($mac || '') . '.json';
+}
+
+# A read is complete only when the sub answered all five panel fields.
+sub _sub_read_complete {
+	my ($live) = @_;
+	return 0 unless $live && ref $live eq 'HASH' && $live->{ok} && $live->{complete};
+	my $missing = $live->{missing};
+	return 0 if ref $missing eq 'ARRAY' && @$missing;
+	my $settings = $live->{settings};
+	return 0 unless ref $settings eq 'HASH';
+	for my $key (qw(mode level phase polarity lowpass)) {
+		return 0 unless exists $settings->{$key};
+	}
+	return 1;
+}
+
 sub _ble_file_age {
 	my ($path) = @_;
 	return undef unless $path && -f $path;
@@ -1001,6 +1249,7 @@ sub _spawn_ble {
 		$args .= ' ' . $setting . ' ' . $value;
 		unlink $dest;
 	}
+	unlink _ble_prog_path($mac) if $cmd eq 'read';
 	unlink $next;
 	system(qq{setsid sh -c '/usr/bin/timeout $timeout /usr/local/bin/python3.11 "$bin" $args > "$next" 2>>/tmp/lyrion-sub-ble-spawn.log; mv -f "$next" "$dest"' </dev/null >/dev/null 2>&1 &});
 	$log->info("sub ble async cmd=$cmd mac=$mac");
@@ -1034,13 +1283,29 @@ sub _sub_ble_cmd {
 	my $have = _read_ble_json($dest);
 	my $age = _ble_file_age($dest);
 	my $inflight = _ble_file_age($next);
-	if (defined $age && $age < SUB_CACHE_SECS && $have && $have->{ok}) {
+	if (defined $age && $age < SUB_CACHE_SECS && _sub_read_complete($have)) {
 		return $have;
 	}
-	if (!defined $inflight || $inflight >= 45) {
-		_spawn_ble($cmd, $mac, $setting, $value);
+	# The helper finished without every field. Keep that answer and do not reopen the link.
+	if ($have && $have->{ok} && defined $age && $age < SUB_CACHE_SECS && (!defined $inflight || $inflight >= 45)) {
+		$have->{pending} = 0;
+		return $have;
 	}
-	return $have if $have && $have->{ok};
+	if ($have && !$have->{ok} && defined $age && $age < 20 && (!defined $inflight || $inflight >= 45)) {
+		return $have;
+	}
+	my $started = 0;
+	if (!defined $inflight || $inflight >= 45) {
+		$started = _spawn_ble($cmd, $mac, $setting, $value);
+	}
+	my $prog = _read_ble_json(_ble_prog_path($mac));
+	if ($prog && $prog->{ok} && ref $prog->{settings} eq 'HASH') {
+		$prog->{pending} = _sub_read_complete($prog) ? 0 : 1;
+		return $prog;
+	}
+	if ($started || (defined $inflight && $inflight < 45)) {
+		return { ok => 0, pending => 1, error => 'pending' };
+	}
 	return { ok => 0, pending => 1, error => 'pending' };
 }
 
@@ -1308,13 +1573,14 @@ sub _extrasSubItems {
 		type => 'text',
 	};
 	for my $delta (-1, 1) {
-		my $step = $delta;
+		my $next = $level + $delta;
+		next if $next < $SUB_FIELDS{level}{min} || $next > $SUB_FIELDS{level}{max};
 		push @items, {
-			name => Slim::Utils::Strings::string('PLUGIN_BLUETOOTH_SUB_LEVEL') . ' ' . ($step > 0 ? '+1' : '−1'),
+			name => Slim::Utils::Strings::string('PLUGIN_BLUETOOTH_SUB_LEVEL') . ' ' . ($delta > 0 ? '+1' : '−1'),
 			type => 'text',
 			url  => sub {
 				my ($cb_client, $cb) = @_;
-				_extrasSub($id, 'level', $level + $step, $cb);
+				_extrasSub($id, 'level', $next, $cb);
 			},
 		};
 	}
@@ -1383,12 +1649,22 @@ sub _trace {
 
 my $scan_timer = {};
 my $link_watch = {};
+my $endpoint_watch = {};
+my $endpoint_restart = {};
+my %endpoint_spawn_at;
+my %endpoint_stop_at;
+my %endpoint_link_at;
+my %connect_issued_at;
+my %pair_requested;
 my $scan_until = 0;
 my %sub_cache;
 
 use constant SCAN_IDLE_SECS => 25;
 use constant SCAN_EVERY_SECS => 8;
 use constant LINK_EVERY_SECS => 180;
+use constant ENDPOINT_EVERY_SECS => 5;
+use constant REPAIR_LOCK_SECS => 180;
+use constant REMOVED_KEEP_SECS => 180;
 
 # The Fire TV capture uses the same adapter. While it plays, nothing else may scan or connect.
 sub _bluetooth_input_playing {
@@ -1467,6 +1743,137 @@ sub _read_pid {
 sub _pid_alive {
 	my ($pid) = @_;
 	return $pid && kill(0, $pid) ? 1 : 0;
+}
+
+sub _keys_bin {
+	my $path = $INC{'Plugins/Bluetooth/Plugin.pm'} || '';
+	$path =~ s/Plugin\.pm$/bt-keys.py/;
+	return $path;
+}
+
+sub _start_keys_watcher {
+	my $bin = _keys_bin();
+	return unless $bin && -f $bin;
+	my $pid = _read_pid('/tmp/lyrion-bt-keys.pid');
+	return if _pid_alive($pid);
+	system(qq{setsid "$bin" </dev/null >>/tmp/lyrion-bt-keys.log 2>&1 &});
+	$log->info('keys watcher started');
+}
+
+sub _stop_keys_watcher {
+	my $pid = _read_pid('/tmp/lyrion-bt-keys.pid');
+	return unless $pid;
+	kill 'TERM', $pid;
+}
+
+sub _voice_bin {
+	my $path = $INC{'Plugins/Bluetooth/Plugin.pm'} || '';
+	$path =~ s/Plugin\.pm$/bt-voice.py/;
+	return $path;
+}
+
+sub _voice_flag {
+	my ($value) = @_;
+	return 0 unless defined $value && $value ne '' && $value ne '0';
+	return 1;
+}
+
+# The page may turn voice on or off. The token is stored only when the field
+# is not empty, and the value is not logged. The helper is started only while
+# voice is on, and stopped from its pidfile alone.
+sub save_voice {
+	my ($fields) = @_;
+	$fields ||= {};
+	my $current = {
+		voice_enabled => $prefs->get('voice_enabled') ? 1 : 0,
+		voice_url     => $prefs->get('voice_url') || '',
+		voice_token   => $prefs->get('voice_token') || '',
+	};
+	my $result = Plugins::Bluetooth::Registry::save_voice($current, {
+		voice_enabled => _voice_flag($fields->{bt_voice_enabled}),
+		voice_url     => $fields->{bt_voice_url},
+		voice_token   => $fields->{bt_voice_token},
+		clear_token   => _voice_flag($fields->{bt_voice_clear}),
+	});
+	return $result unless $result->{ok};
+	my $stored = $result->{stored};
+	$prefs->set('voice_enabled', $stored->{voice_enabled});
+	$prefs->set('voice_url', $stored->{voice_url});
+	$prefs->set('voice_token', $stored->{voice_token});
+	_sync_voice();
+	my $voice = $result->{voice};
+	$log->info('voice enabled=' . $voice->{voice_enabled}
+		. ' url=' . $voice->{voice_url}
+		. ' has_token=' . $voice->{has_token});
+	return { ok => 1, voice => $voice };
+}
+
+sub _write_private {
+	my ($path, $data) = @_;
+	my $tmp = $path . '.tmp';
+	my $mask = umask 0077;
+	my $ok = 0;
+	if (open my $fh, '>', $tmp) {
+		binmode $fh;
+		print {$fh} $data;
+		close $fh;
+		chmod 0600, $tmp;
+		$ok = rename($tmp, $path) ? 1 : 0;
+		chmod 0600, $path if $ok;
+	}
+	umask $mask;
+	unlink $tmp if !$ok && -e $tmp;
+	return $ok;
+}
+
+sub _write_voice_files {
+	my $stored = {
+		voice_enabled => $prefs->get('voice_enabled') ? 1 : 0,
+		voice_url     => $prefs->get('voice_url') || '',
+		voice_token   => $prefs->get('voice_token') || '',
+	};
+	my $config = Plugins::Bluetooth::Registry::voice_config($stored, state());
+	my $wrote = _write_private('/tmp/lyrion-bt-voice.json', encode_json($config));
+	my $token = $stored->{voice_token};
+	if (!defined $token || $token eq '') {
+		unlink '/tmp/lyrion-bt-voice.token';
+	}
+	else {
+		$wrote = _write_private('/tmp/lyrion-bt-voice.token', $token) && $wrote;
+	}
+	$log->warn('voice files not written') unless $wrote;
+	return $wrote;
+}
+
+sub _sync_voice {
+	my $enabled = $prefs->get('voice_enabled') ? 1 : 0;
+	if (!$enabled) {
+		_stop_voice_helper();
+		unlink '/tmp/lyrion-bt-voice.token';
+		unlink '/tmp/lyrion-bt-voice.json';
+		return;
+	}
+	_write_voice_files();
+	_start_voice_helper();
+}
+
+sub _start_voice_helper {
+	my $bin = _voice_bin();
+	if (!$bin || !-f $bin) {
+		$log->warn('voice helper missing');
+		return;
+	}
+	my $pid = _read_pid('/tmp/lyrion-bt-voice.pid');
+	return if _pid_alive($pid);
+	system(qq{setsid "$bin" </dev/null >>/tmp/lyrion-bt-voice.log 2>&1 &});
+	$log->info('voice watcher started');
+}
+
+sub _stop_voice_helper {
+	my $pid = _read_pid('/tmp/lyrion-bt-voice.pid');
+	return unless _pid_alive($pid);
+	kill 'TERM', $pid;
+	$log->info('voice watcher stopped');
 }
 
 sub _start_meta_watcher {
@@ -1606,13 +2013,14 @@ sub _link_watch {
 	}
 }
 
-# Full GATT read when the sub menu opens and the last answer is older than a few minutes.
-# While the Bluetooth input plays, return the remembered answer and do not touch the adapter.
+# Full GATT read when the sub menu opens and the last complete answer is older than a few minutes.
+# A partial answer is returned at once and is not cached. While the Bluetooth input plays,
+# return the remembered answer and do not touch the adapter.
 sub _sub_live_for {
 	my ($device) = @_;
 	my $mac = uc($device->{address} || $device->{id} || '');
 	my $slot = $sub_cache{$mac};
-	my $fresh = $slot && ref $slot->{live} eq 'HASH' && (time() - $slot->{at}) < SUB_CACHE_SECS;
+	my $fresh = $slot && _sub_read_complete($slot->{live}) && (time() - $slot->{at}) < SUB_CACHE_SECS;
 	if ($fresh) {
 		$log->info('sub cache hit mac=' . $mac . ' age=' . (time() - $slot->{at}));
 		return $slot->{live};
@@ -1622,12 +2030,20 @@ sub _sub_live_for {
 		return ($slot && ref $slot->{live} eq 'HASH') ? $slot->{live} : undef;
 	}
 	my $live = _sub_ble_cmd('read', $mac);
-	if ($live && $live->{ok}) {
+	if (_sub_read_complete($live)) {
 		$sub_cache{$mac} = { at => time(), live => $live };
 		return $live;
 	}
-	# A read may still be running in the helper. Keep the last answer on screen.
-	return ($slot && ref $slot->{live} eq 'HASH') ? $slot->{live} : undef;
+	# Pending, a finished partial, or an error. Only a complete read is cached.
+	return $live if $live;
+	if ($slot && ref $slot->{live} eq 'HASH') {
+		my %copy = %{ $slot->{live} };
+		$copy{pending} = 1;
+		$copy{complete} = 0;
+		$copy{settings_readable} = 0;
+		return \%copy;
+	}
+	return;
 }
 
 sub _cache_sub_value {
@@ -1714,7 +2130,7 @@ sub refresh_paired {
 	return 0 if $text !~ /Device [0-9A-Fa-f:]{17}/;
 	my $rows = Plugins::Bluetooth::Registry::rows_from_paired($text);
 	my $state = state();
-	my $added = Plugins::Bluetooth::Registry::adopt_paired($state, $rows);
+	my $added = Plugins::Bluetooth::Registry::adopt_paired($state, $rows, _removed_skip());
 	if (@$added) {
 		commit($state);
 		for my $row (@$added) {
@@ -1770,6 +2186,624 @@ sub _identity_from_file {
 		profile => $sub ? 'svs' : 'anthem-sub',
 		address => $mac,
 	};
+}
+
+sub _after_endpoint {
+	my ($action, $result) = @_;
+	return unless $result && $result->{ok};
+	if ($action eq 'close_endpoint' || $action eq 'remove_device') {
+		_release_endpoint($result->{device});
+		_forget_output($result->{device}) if $action eq 'remove_device';
+		return;
+	}
+	if ($action eq 'open_endpoint' || $action eq 'set_wake' || $action eq 'add_device') {
+		_maybe_pair_added($result->{device}) if $action eq 'add_device';
+		_endpoint_apply();
+	}
+}
+
+sub _onEndpointPower {
+	my $request = shift;
+	return unless $request && eval { $request->isCommand([['power']]) };
+	my $client = $request->client || return;
+	my $id = lc($client->id || '');
+	return unless _endpoint_player($id);
+	_endpoint_apply();
+}
+
+sub _onEndpointClient {
+	my $request = shift;
+	return unless $request && eval { $request->isCommand([['client'], ['new']]) };
+	my $client = $request->client || return;
+	my $id = lc($client->id || '');
+	return unless _endpoint_player($id);
+	_endpoint_apply();
+}
+
+sub _endpoint_player {
+	my ($player_id) = @_;
+	return 0 unless $player_id;
+	my $state = eval { state() } or return 0;
+	for my $device (@{ $state->{devices} || [] }) {
+		return 1 if $device && $device->{endpoint} && lc($device->{player_id} || '') eq $player_id;
+	}
+	return 0;
+}
+
+sub _arm_endpoint_watch {
+	Slim::Utils::Timers::killTimers($endpoint_watch, \&_endpoint_watch);
+	Slim::Utils::Timers::setTimer($endpoint_watch, time() + ENDPOINT_EVERY_SECS, \&_endpoint_watch);
+}
+
+sub _stop_endpoint_watch {
+	Slim::Utils::Timers::killTimers($endpoint_watch, \&_endpoint_watch);
+	Slim::Utils::Timers::killTimers($endpoint_restart, \&_endpoint_apply);
+}
+
+sub _endpoint_watch {
+	_arm_endpoint_watch();
+	_endpoint_apply();
+}
+
+# Start or stop the squeezelite that belongs to each associated output.
+# bluetoothctl and squeezelite run in another process. This thread only
+# reads a file, checks a pid, and spawns.
+sub _endpoint_apply {
+	my $state = eval { state() } or return;
+	my $opened = Plugins::Bluetooth::Registry::ensure_endpoints($state);
+	if (@$opened) {
+		commit($state);
+		$log->info('endpoint opened ' . join(',', @$opened));
+	}
+	my %live;
+	my $reclass = 0;
+	for my $device (@{ $state->{devices} || [] }) {
+		next unless $device && $device->{endpoint} && $device->{player_id};
+		my $heard = Plugins::Bluetooth::Registry::output_kind($device->{name} || '');
+		if ($heard eq 'headphone' && ($device->{kind} || '') ne 'headphone') {
+			$device->{kind} = 'headphone';
+			$device->{wake} = 'follow';
+			$reclass = 1;
+		}
+		my $bt = uc($device->{address} || '');
+		next unless $bt =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+		_refresh_conn($bt);
+		_note_repair_result($bt);
+		_watch_output_link($device, $bt);
+		my $connected = _bt_connected($bt);
+		my $powered = 1;
+		if (($device->{kind} || '') ne 'headphone' && ($device->{wake} || '') eq 'always') {
+			$powered = _player_powered($device->{player_id});
+		}
+		my $plan = Plugins::Bluetooth::Registry::endpoint_plan($device, $connected, $powered);
+		_apply_plan($device, $plan);
+		$live{$device->{player_id}} = 1;
+	}
+	commit($state) if $reclass;
+	_flush_pair_requests();
+	_reap_orphan_players(\%live);
+}
+
+sub _player_powered {
+	my ($player_id) = @_;
+	return 0 unless $player_id;
+	my $client = eval { Slim::Player::Client::getClient($player_id) };
+	return 0 unless $client;
+	return $client->power() ? 1 : 0;
+}
+
+sub _bt_connected {
+	my ($mac) = @_;
+	$mac = uc($mac || '');
+	return 0 unless $mac =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+	open my $fh, '<', "/tmp/lyrion-bt-conn-$mac.txt" or return 0;
+	local $/;
+	my $text = <$fh> // '';
+	close $fh;
+	return $text =~ /Connected:\s*yes/i ? 1 : 0;
+}
+
+# The connection file only. The settings page does not ask BlueZ again.
+sub connected_cached {
+	my ($address) = @_;
+	return _bt_connected($address) ? 1 : 0;
+}
+
+# Re-pair status for one local output. Files are read and left in place.
+sub repair_status {
+	my ($device) = @_;
+	my $mac = Plugins::Bluetooth::Registry::output_local_mac($device);
+	return unless $mac;
+	my $lock = "/tmp/lyrion-bt-repair-$mac.lock";
+	my $lock_age;
+	if (-f $lock) {
+		$lock_age = time() - ((stat $lock)[9] || time());
+	}
+	return Plugins::Bluetooth::Registry::repair_view({
+		info     => _read_file("/tmp/lyrion-bt-conn-$mac.txt"),
+		result   => _read_file("/tmp/lyrion-bt-repair-$mac.result"),
+		state    => _repair_state_load($mac),
+		lock_age => $lock_age,
+		now      => time(),
+	});
+}
+
+sub _refresh_conn {
+	my ($mac) = @_;
+	my $bin = _bluetoothctl();
+	return unless $bin;
+	my $dest = "/tmp/lyrion-bt-conn-$mac.txt";
+	my $next = "$dest.next";
+	my $age = -f $dest ? time() - (stat $dest)[9] : undef;
+	my $pending = -f $next ? time() - (stat $next)[9] : undef;
+	return if defined $age && $age < 4;
+	return if defined $pending && $pending < 8;
+	system(qq{setsid sh -c '$bin --timeout 2 info $mac > "$next" 2>/dev/null; mv -f "$next" "$dest"' </dev/null >/dev/null 2>&1 &});
+}
+
+sub _bluetoothctl {
+	return '/usr/local/bin/bluetoothctl' if -x '/usr/local/bin/bluetoothctl';
+	return '/usr/bin/bluetoothctl' if -x '/usr/bin/bluetoothctl';
+	return '';
+}
+
+sub _sq {
+	my ($s) = @_;
+	$s = '' unless defined $s;
+	$s =~ s/'/'\\''/g;
+	return "'$s'";
+}
+
+sub _apply_plan {
+	my ($device, $plan) = @_;
+	return unless $device && $plan;
+	my $id = $device->{player_id} or return;
+	my $bt = uc($device->{address} || '');
+	if (!$plan->{run}) {
+		_stop_player($id);
+		return;
+	}
+	my $current = _running_output($id);
+	if ($current ne ($plan->{output} || '')) {
+		if (_player_pid($id)) {
+			_stop_player($id);
+			Slim::Utils::Timers::setTimer($endpoint_restart, time() + 1, \&_endpoint_apply);
+			return;
+		}
+		_start_player($device, $plan->{output});
+	}
+	if ($plan->{connect}) {
+		_bt_link('connect', $bt);
+	} elsif ($plan->{disconnect}) {
+		_bt_link('disconnect', $bt);
+	}
+}
+
+sub _release_endpoint {
+	my ($device) = @_;
+	return unless $device;
+	_stop_player($device->{player_id}) if $device->{player_id};
+	my $bt = uc($device->{address} || '');
+	_bt_link('disconnect', $bt) if $bt =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+}
+
+sub _start_player {
+	my ($device, $output) = @_;
+	my $id = $device->{player_id} or return;
+	return unless -x '/usr/local/bin/squeezelite';
+	return if $endpoint_spawn_at{$id} && time() - $endpoint_spawn_at{$id} < 8;
+	my $argv = Plugins::Bluetooth::Registry::squeezelite_argv($device, $output);
+	return unless $argv && @$argv;
+	$endpoint_spawn_at{$id} = time();
+	my $pidfile = "/tmp/lyrion-bt-player-$id.pid";
+	my $mark = "/tmp/lyrion-bt-player-$id.out";
+	my $logf = "/tmp/lyrion-bt-player-$id.log";
+	unlink $logf if -f $logf && -s $logf > 65536;
+	if (open my $fh, '>', $mark) {
+		print $fh $output;
+		close $fh;
+	}
+	my $inner = 'echo $$ > ' . _sq($pidfile) . '; exec ' . join(' ', map { _sq($_) } @$argv);
+	system('setsid sh -c ' . _sq($inner) . ' >> ' . _sq($logf) . ' 2>&1 </dev/null &');
+	$log->info('endpoint start player=' . $id . ' output=' . $output . ' name=' . ($device->{name} || ''));
+}
+
+sub _stop_player {
+	my ($id) = @_;
+	return unless $id;
+	my $pid = _player_pid($id) or return;
+	if ($endpoint_stop_at{$id} && time() - $endpoint_stop_at{$id} < 2) {
+		kill 'KILL', $pid;
+		$log->info("endpoint kill player=$id pid=$pid");
+	} else {
+		$endpoint_stop_at{$id} = time();
+		kill 'TERM', $pid;
+		$log->info("endpoint stop player=$id pid=$pid");
+	}
+}
+
+sub _player_pid {
+	my ($id) = @_;
+	return unless $id && $id =~ /^[0-9a-f:]{17}$/;
+	open my $fh, '<', "/tmp/lyrion-bt-player-$id.pid" or return;
+	my $pid = <$fh> // '';
+	close $fh;
+	$pid =~ s/\D//g;
+	return unless $pid && $pid =~ /^\d+$/;
+	return unless kill 0, $pid;
+	# BusyBox ps has no -p. squeezelite also writes NULs over the colons
+	# in its argv, so match the hex of the player MAC in /proc/cmdline.
+	my $args = '';
+	if (open my $cmd, '<', "/proc/$pid/cmdline") {
+		local $/;
+		$args = <$cmd> // '';
+		close $cmd;
+	}
+	return unless $args =~ /squeezelite/;
+	my $want = lc $id;
+	$want =~ s/[^0-9a-f]//g;
+	my $got = lc $args;
+	$got =~ s/\0/ /g;
+	$got =~ s/[^0-9a-f]//g;
+	return unless $want ne '' && index($got, $want) >= 0;
+	return $pid;
+}
+
+sub _running_output {
+	my ($id) = @_;
+	return '' unless _player_pid($id);
+	open my $fh, '<', "/tmp/lyrion-bt-player-$id.out" or return '';
+	my $out = <$fh> // '';
+	close $fh;
+	chomp $out;
+	return $out;
+}
+
+sub _read_file {
+	my ($path) = @_;
+	return '' unless $path && open my $fh, '<', $path;
+	local $/;
+	my $text = <$fh> // '';
+	close $fh;
+	return $text;
+}
+
+sub _read_file_mtime {
+	my ($path) = @_;
+	return ('', 0) unless $path && -f $path;
+	my $mtime = (stat _)[9] || 0;
+	return (_read_file($path), $mtime);
+}
+
+sub _repair_state_path {
+	my ($mac) = @_;
+	return "/tmp/lyrion-bt-repair-$mac.state";
+}
+
+sub _repair_state_load {
+	my ($mac) = @_;
+	my $state = { attempts => 0, cooldown_until => 0, seen_log_mtime => 0 };
+	open my $fh, '<', _repair_state_path($mac) or return $state;
+	while (my $line = <$fh>) {
+		$state->{attempts} = $1 if $line =~ /^attempts\s+(\d+)/;
+		$state->{cooldown_until} = $1 if $line =~ /^cooldown\s+(\d+)/;
+		$state->{seen_log_mtime} = $1 if $line =~ /^seen\s+(\d+)/;
+	}
+	close $fh;
+	return $state;
+}
+
+sub _repair_state_save {
+	my ($mac, $state) = @_;
+	$state ||= {};
+	open my $fh, '>', _repair_state_path($mac) or return;
+	print $fh 'attempts ' . ($state->{attempts} || 0) . "\n";
+	print $fh 'cooldown ' . ($state->{cooldown_until} || 0) . "\n";
+	print $fh 'seen ' . ($state->{seen_log_mtime} || 0) . "\n";
+	close $fh;
+}
+
+sub _repair_state_store {
+	my ($mac, $prev, $decision) = @_;
+	my $next = {
+		attempts => $decision->{attempts} || 0,
+		cooldown_until => $decision->{cooldown_until} || 0,
+		seen_log_mtime => $decision->{seen_log_mtime} || 0,
+	};
+	return if ($prev->{attempts} || 0) == $next->{attempts}
+		&& ($prev->{cooldown_until} || 0) == $next->{cooldown_until}
+		&& ($prev->{seen_log_mtime} || 0) == $next->{seen_log_mtime};
+	_repair_state_save($mac, $next);
+}
+
+sub _repair_lock_path {
+	my ($mac) = @_;
+	return "/tmp/lyrion-bt-repair-$mac.lock";
+}
+
+sub _repair_busy {
+	my ($mac) = @_;
+	my $path = _repair_lock_path($mac);
+	return 0 unless -f $path;
+	my $age = time() - (stat _)[9];
+	if ($age > REPAIR_LOCK_SECS) {
+		unlink $path;
+		$log->info("repair lock stale mac=$mac");
+		return 0;
+	}
+	return 1;
+}
+
+sub _repair_try_lock {
+	my ($mac) = @_;
+	return 0 if _repair_busy($mac);
+	open my $fh, '>', _repair_lock_path($mac) or return 0;
+	print $fh time() . "\n";
+	close $fh;
+	return 1;
+}
+
+sub _mark_removed {
+	my ($mac) = @_;
+	my $until = time() + REMOVED_KEEP_SECS;
+	open my $fh, '>', "/tmp/lyrion-bt-removed-$mac" or return 0;
+	print $fh "$until\n";
+	close $fh;
+	return 1;
+}
+
+sub _clear_removed {
+	my ($mac) = @_;
+	unlink "/tmp/lyrion-bt-removed-$mac" if $mac;
+}
+
+sub _removed_active {
+	my ($mac) = @_;
+	my $path = "/tmp/lyrion-bt-removed-$mac";
+	return 0 unless -f $path;
+	if (Plugins::Bluetooth::Registry::removed_pending(_read_file($path), time())) {
+		return 1;
+	}
+	unlink $path;
+	return 0;
+}
+
+sub _removed_skip {
+	my %skip;
+	my $now = time();
+	for my $path (glob '/tmp/lyrion-bt-removed-*') {
+		next unless $path =~ m{/lyrion-bt-removed-((?:[0-9A-F]{2}:){5}[0-9A-F]{2})$};
+		my $mac = $1;
+		if (Plugins::Bluetooth::Registry::removed_pending(_read_file($path), $now)) {
+			$skip{$mac} = 1;
+		} else {
+			unlink $path;
+		}
+	}
+	return \%skip;
+}
+
+sub _drop_paired_line {
+	my ($mac) = @_;
+	my $path = '/tmp/lyrion-bt-paired.txt';
+	return unless -f $path;
+	my $text = _read_file($path);
+	my $next = Plugins::Bluetooth::Registry::without_paired_mac($text, $mac);
+	return if $next eq $text;
+	open my $fh, '>', $path or return;
+	print $fh $next;
+	close $fh;
+}
+
+sub _clear_output_cache {
+	my ($mac) = @_;
+	unlink "/tmp/lyrion-bt-conn-$mac.txt";
+	unlink "/tmp/lyrion-bt-conn-$mac.txt.next";
+	unlink "/tmp/lyrion-bt-connect-$mac.log";
+	unlink "/tmp/lyrion-bt-disconnect-$mac.log";
+	unlink "/tmp/lyrion-bt-repair-$mac.state";
+	unlink "/tmp/lyrion-bt-repair-$mac.result";
+	delete $connect_issued_at{$mac};
+	delete $pair_requested{$mac};
+}
+
+sub _output_kind_of {
+	my ($device) = @_;
+	my $kind = $device->{kind} || Plugins::Bluetooth::Registry::output_kind($device->{name} || '') || '';
+	return $kind eq 'headphone' ? 'headphone' : 'speaker';
+}
+
+sub _spawn_shell {
+	my ($script) = @_;
+	return 0 unless defined $script && $script ne '';
+	system('setsid sh -c ' . _sq($script) . ' </dev/null >/dev/null 2>&1 &');
+	return 1;
+}
+
+sub _note_no_bluetoothctl {
+	my ($mac) = @_;
+	return if $seen_logged{"nobt:$mac"};
+	$seen_logged{"nobt:$mac"} = 1;
+	$log->info("bluetoothctl missing mac=$mac");
+}
+
+sub _spawn_repair {
+	my ($mac, $reason, $kind) = @_;
+	my $bin = _bluetoothctl();
+	if (!$bin) {
+		unlink _repair_lock_path($mac);
+		_note_no_bluetoothctl($mac);
+		return 0;
+	}
+	my $logf = "/tmp/lyrion-bt-repair-$mac.log";
+	unlink $logf if -f $logf && -s _ > 65536;
+	my $script = Plugins::Bluetooth::Registry::repair_script({
+		mac => $mac,
+		bin => $bin,
+		kind => $kind,
+		reason => $reason,
+	});
+	if (!$script) {
+		unlink _repair_lock_path($mac);
+		return 0;
+	}
+	# Unlink before the shell exists. stop_if_removed must not treat the
+	# remove this add replaces as a cancel of the new pairing.
+	_clear_removed($mac) if ($reason || '') eq 'add';
+	_spawn_shell($script);
+	$log->info("repair start mac=$mac reason=$reason kind=" . ($kind || ''));
+	$log->info("repair mac=$mac headphones must be in pairing mode") if ($kind || '') eq 'headphone';
+	return 1;
+}
+
+sub _spawn_user_pair {
+	my ($mac, $kind) = @_;
+	return 0 if _bluetooth_input_playing();
+	return 0 if _repair_busy($mac);
+	return 0 unless _bluetoothctl();
+	return 0 unless _repair_try_lock($mac);
+	my $state = _repair_state_load($mac);
+	$state->{attempts} = 1;
+	$state->{cooldown_until} = 0;
+	_repair_state_save($mac, $state);
+	return _spawn_repair($mac, 'add', $kind);
+}
+
+sub _maybe_pair_added {
+	my ($device) = @_;
+	my $mac = Plugins::Bluetooth::Registry::output_local_mac($device) or return;
+	# Clear before endpoint apply and before any deferred spawn. The conn
+	# cache is missing for a new or just-removed output, so it cannot decide
+	# pairing. The add script asks bluetoothctl.
+	_clear_removed($mac);
+	my $kind = _output_kind_of($device);
+	if (_spawn_user_pair($mac, $kind)) {
+		delete $pair_requested{$mac};
+		return;
+	}
+	$pair_requested{$mac} = $kind;
+	$log->info("output pair deferred mac=$mac");
+}
+
+sub _forget_output {
+	my ($device) = @_;
+	my $mac = Plugins::Bluetooth::Registry::output_local_mac($device) or return;
+	_mark_removed($mac);
+	_drop_paired_line($mac);
+	_clear_output_cache($mac);
+	my $bin = _bluetoothctl();
+	if (!$bin) {
+		$log->info("bluez remove skipped, no bluetoothctl mac=$mac");
+		return;
+	}
+	my $script = Plugins::Bluetooth::Registry::remove_script({ mac => $mac, bin => $bin });
+	return unless $script;
+	_spawn_shell($script);
+	$log->info("bluez remove mac=$mac");
+}
+
+# Automatic re-pair for one local output endpoint. Follow-mode headphones are
+# not connected here when they are only powered off or out of range.
+sub _consider_repair {
+	my ($device, $mac) = @_;
+	return unless $device && $device->{endpoint};
+	return if _bluetooth_input_playing();
+	return if _removed_active($mac);
+	return if _repair_busy($mac);
+	if (!_bluetoothctl()) {
+		_note_no_bluetoothctl($mac);
+		return;
+	}
+	my $state = _repair_state_load($mac);
+	my ($info, $info_mtime) = _read_file_mtime("/tmp/lyrion-bt-conn-$mac.txt");
+	my ($clog, $mtime) = _read_file_mtime("/tmp/lyrion-bt-connect-$mac.log");
+	my $decision = Plugins::Bluetooth::Registry::repair_decision({
+		info => $info,
+		info_mtime => $info_mtime,
+		connect_log => $clog,
+		connect_log_mtime => $mtime,
+		connect_issued => $connect_issued_at{$mac} || 0,
+		attempts => $state->{attempts} || 0,
+		cooldown_until => $state->{cooldown_until} || 0,
+		seen_log_mtime => $state->{seen_log_mtime} || 0,
+		locked => 0,
+		now => time(),
+	});
+	if ($decision->{action} ne 'repair') {
+		_repair_state_store($mac, $state, $decision);
+		if ($decision->{action} eq 'none'
+			&& ($decision->{cooldown_until} || 0) > time()
+			&& ($decision->{cooldown_until} || 0) != ($state->{cooldown_until} || 0)) {
+			$log->info('repair cooldown mac=' . $mac . ' until=' . $decision->{cooldown_until});
+		}
+		return;
+	}
+	return unless _repair_try_lock($mac);
+	_repair_state_store($mac, $state, $decision);
+	_spawn_repair($mac, $decision->{reason}, _output_kind_of($device));
+}
+
+sub _note_repair_result {
+	my ($mac) = @_;
+	return unless $mac && $mac =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+	my $path = "/tmp/lyrion-bt-repair-$mac.result";
+	return unless -f $path;
+	my $text = _read_file($path);
+	unlink $path;
+	$text =~ s/\s+/ /g;
+	$text =~ s/^\s+|\s+$//g;
+	return if $text eq '';
+	$log->info("repair result mac=$mac $text");
+}
+
+sub _flush_pair_requests {
+	for my $mac (keys %pair_requested) {
+		next unless $mac =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+		_note_repair_result($mac);
+		if (_spawn_user_pair($mac, $pair_requested{$mac})) {
+			delete $pair_requested{$mac};
+		}
+	}
+}
+
+sub _watch_output_link {
+	my ($device, $mac) = @_;
+	$mac = uc($mac || '');
+	my $local = Plugins::Bluetooth::Registry::output_local_mac($device);
+	return unless $local && $mac eq $local;
+	if ($pair_requested{$mac}) {
+		if (_spawn_user_pair($mac, $pair_requested{$mac})) {
+			delete $pair_requested{$mac};
+		}
+		return;
+	}
+	_consider_repair($device, $mac);
+}
+
+sub _bt_link {
+	my ($verb, $mac) = @_;
+	return unless $verb && $mac && $mac =~ /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+	my $bin = _bluetoothctl() or return;
+	my $key = "$verb:$mac";
+	return if $endpoint_link_at{$key} && time() - $endpoint_link_at{$key} < 10;
+	$endpoint_link_at{$key} = time();
+	# Record the connect before the file is rewritten so a later tick can tell
+	# this attempt from the previous log. Headphones are not connected here
+	# just because they are disconnected; endpoint_plan decides that.
+	$connect_issued_at{$mac} = time() if $verb eq 'connect';
+	system(qq{setsid sh -c '$bin --timeout 8 $verb $mac > "/tmp/lyrion-bt-$verb-$mac.log" 2>&1' </dev/null >/dev/null 2>&1 &});
+	$log->info("endpoint $verb $mac");
+}
+
+sub _reap_orphan_players {
+	my ($live) = @_;
+	$live ||= {};
+	for my $path (glob '/tmp/lyrion-bt-player-*.pid') {
+		next unless $path =~ m{/lyrion-bt-player-([0-9a-f:]{17})\.pid$};
+		my $id = $1;
+		next if $live->{$id};
+		_stop_player($id);
+	}
 }
 
 sub found {

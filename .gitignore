@@ -4,3 +4,11 @@
 __pycache__/
 *.pyc
 /build/
+*.bak-*
+*.bak2
+*.held
+*.off
+backups/
+*.log
+logs/
+*.prefs

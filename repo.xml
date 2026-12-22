@@ -10,14 +10,14 @@
       <title lang="FR">Bluetooth</title>
       <desc lang="EN">Registry of Bluetooth devices, their player and their drift. The bridge is told afterwards. Nothing starts playing.</desc>
       <desc lang="FR">Registre des dispositifs Bluetooth, de leur platine et du drift. Le bridge est prévenu ensuite. Rien ne se met à jouer.</desc>
-      <changes lang="EN">0.2.1: Extras lists the inputs to play on this player, and groups that player's drift and sub settings. The plugin settings page works without Material.</changes>
-      <changes lang="FR">0.2.1 : Extras liste les entrées à jouer sur cette platine, et regroupe le drift et les réglages du caisson. La page de réglages du plugin fonctionne sans Material.</changes>
+      <changes lang="EN">0.2.1: Settings work on their own. A local headphone or speaker can be paired again. Voice audio can be sent to Lyrion Intelligence.</changes>
+      <changes lang="FR">0.2.1 : Réglages autonomes. Un casque ou une enceinte locale peut être réappairé. L'audio vocal peut être envoyé vers Lyrion Intelligence.</changes>
       <category>hardware</category>
       <creator>JS Arcand assisted by Grok</creator>
       <email>info@jsarcand.com</email>
       <link>https://github.com/jsarcand/LMS-bluetooth</link>
-      <url>https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/v0.2.1/Bluetooth-0.2.1.zip</url>
-      <sha>fff899a85ff6651aeb571627ea37f0cfb521794c</sha>
+      <url>https://github.com/jsarcand/LMS-bluetooth/releases/download/v0.2.1/Bluetooth-0.2.1.zip</url>
+      <sha>3b46e94cfcad3667929f1abf397f5bd41693d71f</sha>
     </plugin>
   </plugins>
 </extensions>

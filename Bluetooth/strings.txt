@@ -3,8 +3,8 @@ PLUGIN_BLUETOOTH
 	FR	Bluetooth
 
 PLUGIN_BLUETOOTH_DESC
-	EN	Registry of Bluetooth devices, their player and their drift. The bridge is told afterwards. Nothing starts playing.
-	FR	Registre des dispositifs Bluetooth, de leur platine et du drift. Le bridge est prévenu ensuite. Rien ne se met à jouer.
+	EN	Headphones and speakers become their own player. Other devices stay linked to a player. Music does not start by itself.
+	FR	Les écouteurs et les haut-parleurs deviennent leur propre platine. Les autres appareils restent associés à une platine. La musique ne démarre pas seule.
 
 PLUGIN_BLUETOOTH_SAVED
 	EN	Saved in Lyrion.
@@ -118,6 +118,10 @@ PLUGIN_BLUETOOTH_ERR_LINK
 	EN	This device is not linked to that player.
 	FR	Ce dispositif n’est pas associé à cette platine.
 
+PLUGIN_BLUETOOTH_ERR_ENDPOINT
+	EN	This output is already its own player.
+	FR	Cette sortie est déjà sa propre platine.
+
 PLUGIN_BLUETOOTH_ERR_BRIDGE
 	EN	This bridge is unknown.
 	FR	Ce bridge est inconnu.
@@ -127,8 +131,8 @@ PLUGIN_BLUETOOTH_ERR_BRIDGE_USED
 	FR	Ce bridge a encore des dispositifs.
 
 PLUGIN_BLUETOOTH_NOTE
-	EN	Each device is linked to a player. Drift is the extra delay for that player.
-	FR	Chaque appareil est lié à une platine. Le drift est le retard ajouté pour cette platine.
+	EN	Headphones and speakers become their own player. The player is here only while the device is on.
+	FR	Les écouteurs et les haut-parleurs deviennent leur propre platine. La platine n’est là que lorsque l’appareil est allumé.
 
 PLUGIN_BLUETOOTH_SEARCH
 	EN	Look for devices
@@ -197,3 +201,291 @@ PLUGIN_BLUETOOTH_SUB_POLARITY
 PLUGIN_BLUETOOTH_SUB_LEVEL
 	EN	Level
 	FR	Niveau
+
+PLUGIN_BLUETOOTH_SAVE
+	EN	Save
+	FR	Enregistrer
+
+PLUGIN_BLUETOOTH_ENDPOINT_OPEN
+	EN	Create the player
+	FR	Créer la platine
+
+PLUGIN_BLUETOOTH_ENDPOINT_CLOSE
+	EN	Close the player
+	FR	Fermer la platine
+
+PLUGIN_BLUETOOTH_ENDPOINT_ON
+	EN	This output is its own player.
+	FR	Cette sortie est sa propre platine.
+
+PLUGIN_BLUETOOTH_ENDPOINT_OFF
+	EN	This output has no player.
+	FR	Cette sortie n’a pas de platine.
+
+PLUGIN_BLUETOOTH_WAKE
+	EN	When the player turns on
+	FR	Quand la platine s’allume
+
+PLUGIN_BLUETOOTH_WAKE_FOLLOW
+	EN	Follow the link
+	FR	Suivre le lien
+
+PLUGIN_BLUETOOTH_WAKE_ALWAYS
+	EN	Stay available
+	FR	Rester disponible
+
+PLUGIN_BLUETOOTH_WAKE_HINT
+	EN	The player stays available. Turning it on opens the speaker.
+	FR	La platine reste disponible. L’allumer ouvre l’enceinte.
+
+PLUGIN_BLUETOOTH_WAKE_HEADPHONE
+	EN	Headphones follow the link. They cannot stay available.
+	FR	Les écouteurs suivent le lien. Ils ne peuvent pas rester disponibles.
+
+PLUGIN_BLUETOOTH_USE
+	EN	Use this input
+	FR	Utiliser cette entrée
+
+PLUGIN_BLUETOOTH_INPUT_STARTED
+	EN	The input is playing on that player.
+	FR	L’entrée joue sur cette platine.
+
+PLUGIN_BLUETOOTH_DETAILS
+	EN	Address, profile, bridge
+	FR	Adresse, profil, bridge
+
+PLUGIN_BLUETOOTH_ADDRESS
+	EN	Address
+	FR	Adresse
+
+PLUGIN_BLUETOOTH_PROFILE
+	EN	Profile
+	FR	Profil
+
+PLUGIN_BLUETOOTH_NONE
+	EN	None
+	FR	Aucun
+
+PLUGIN_BLUETOOTH_SUB_SETTINGS
+	EN	Subwoofer
+	FR	Caisson
+
+PLUGIN_BLUETOOTH_SUB_PHASE
+	EN	Phase
+	FR	Phase
+
+PLUGIN_BLUETOOTH_SUB_LOWPASS
+	EN	Low-pass (Hz)
+	FR	Passe-bas (Hz)
+
+PLUGIN_BLUETOOTH_SUB_READ
+	EN	Read from the subwoofer
+	FR	Lire le caisson
+
+PLUGIN_BLUETOOTH_SUB_CLOSE
+	EN	Close the subwoofer link
+	FR	Fermer le lien du caisson
+
+PLUGIN_BLUETOOTH_SUB_MUSIC
+	EN	Music
+	FR	Musique
+
+PLUGIN_BLUETOOTH_SUB_MOVIE
+	EN	Movie
+	FR	Film
+
+PLUGIN_BLUETOOTH_SUB_NIGHT
+	EN	Night
+	FR	Nuit
+
+PLUGIN_BLUETOOTH_SUB_NORMAL
+	EN	Normal
+	FR	Normale
+
+PLUGIN_BLUETOOTH_SUB_INVERTED
+	EN	Inverted
+	FR	Inversée
+
+PLUGIN_BLUETOOTH_SUB_STORED
+	EN	Saved in Lyrion
+	FR	Enregistré dans Lyrion
+
+PLUGIN_BLUETOOTH_SUB_LIVE
+	EN	Read from the subwoofer
+	FR	Lu sur le caisson
+
+PLUGIN_BLUETOOTH_SUB_PARTIAL
+	EN	Partial read
+	FR	Lecture partielle
+
+PLUGIN_BLUETOOTH_SUB_WAIT
+	EN	Waiting for the subwoofer. Reopen this page in a moment.
+	FR	En attente du caisson. Rouvrez cette page dans un instant.
+
+PLUGIN_BLUETOOTH_SUB_CLOSED
+	EN	The subwoofer link is closed.
+	FR	Le lien du caisson est fermé.
+
+PLUGIN_BLUETOOTH_SUB_UNSUPPORTED
+	EN	This profile is not sent to the subwoofer.
+	FR	Ce profil n’est pas envoyé au caisson.
+
+PLUGIN_BLUETOOTH_BRIDGE_HOST
+	EN	Host
+	FR	Hôte
+
+PLUGIN_BLUETOOTH_BRIDGE_PORT
+	EN	Port
+	FR	Port
+
+PLUGIN_BLUETOOTH_BRIDGE_NAME
+	EN	Name
+	FR	Nom
+
+PLUGIN_BLUETOOTH_BRIDGE_TOKEN
+	EN	Token
+	FR	Jeton
+
+PLUGIN_BLUETOOTH_BRIDGE_TOKEN_SET
+	EN	Token set
+	FR	Jeton enregistré
+
+PLUGIN_BLUETOOTH_BRIDGE_TOKEN_NONE
+	EN	No token
+	FR	Aucun jeton
+
+PLUGIN_BLUETOOTH_BRIDGE_TOKEN_HINT
+	EN	Leave the token blank to keep the saved one. It is never shown again.
+	FR	Laissez le jeton vide pour garder celui qui est enregistré. Il n’est plus affiché.
+
+PLUGIN_BLUETOOTH_BRIDGE_REMOVE
+	EN	Remove this bridge
+	FR	Retirer ce bridge
+
+PLUGIN_BLUETOOTH_BRIDGE_EMPTY
+	EN	No bridge yet.
+	FR	Aucun bridge.
+
+PLUGIN_BLUETOOTH_REPAIR
+	EN	Pairing
+	FR	Appairage
+
+PLUGIN_BLUETOOTH_REPAIR_BUSY
+	EN	Re-pairing is in progress.
+	FR	Un nouvel appairage est en cours.
+
+PLUGIN_BLUETOOTH_REPAIR_PAIRED
+	EN	Paired
+	FR	Appairé
+
+PLUGIN_BLUETOOTH_REPAIR_UNPAIRED
+	EN	Not paired
+	FR	Non appairé
+
+PLUGIN_BLUETOOTH_REPAIR_CONNECTED
+	EN	Connected
+	FR	Connecté
+
+PLUGIN_BLUETOOTH_REPAIR_OFF
+	EN	Not connected
+	FR	Non connecté
+
+PLUGIN_BLUETOOTH_REPAIR_TRIES
+	EN	Tries
+	FR	Essais
+
+PLUGIN_BLUETOOTH_REPAIR_WAIT
+	EN	The next try waits.
+	FR	Le prochain essai attend.
+
+PLUGIN_BLUETOOTH_REPAIR_KEY
+	EN	The link key is missing.
+	FR	La clé de lien manque.
+
+PLUGIN_BLUETOOTH_REPAIR_AUTH
+	EN	Authentication failed.
+	FR	L’authentification a échoué.
+
+PLUGIN_BLUETOOTH_REPAIR_REJECTED
+	EN	Authentication was rejected.
+	FR	L’authentification a été refusée.
+
+PLUGIN_BLUETOOTH_REPAIR_CANCELED
+	EN	Authentication was canceled.
+	FR	L’authentification a été annulée.
+
+PLUGIN_BLUETOOTH_REPAIR_UNPAIRED_REASON
+	EN	BlueZ reports that it is not paired.
+	FR	BlueZ indique qu’il n’est pas appairé.
+
+PLUGIN_BLUETOOTH_REPAIR_GONE
+	EN	The device is not available.
+	FR	L’appareil n’est pas disponible.
+
+PLUGIN_BLUETOOTH_ERR_ADDRESS
+	EN	The Bluetooth address is not valid.
+	FR	L’adresse Bluetooth n’est pas valide.
+
+PLUGIN_BLUETOOTH_ERR_PROFILE
+	EN	The profile name is not valid.
+	FR	Le nom du profil n’est pas valide.
+
+PLUGIN_BLUETOOTH_ERR_SETTING
+	EN	That subwoofer value was refused.
+	FR	Cette valeur de caisson a été refusée.
+
+PLUGIN_BLUETOOTH_ERR_SUB_PROFILE
+	EN	This subwoofer profile is not written.
+	FR	Ce profil de caisson n’est pas écrit.
+
+PLUGIN_BLUETOOTH_ERR_HELPER
+	EN	The subwoofer helper is missing.
+	FR	L’assistant du caisson manque.
+
+PLUGIN_BLUETOOTH_ERR_SUB_ANSWER
+	EN	The subwoofer did not answer.
+	FR	Le caisson n’a pas répondu.
+
+PLUGIN_BLUETOOTH_VOICE
+	EN	Voice audio → Intelligence
+	FR	Audio vocal → Intelligence
+
+PLUGIN_BLUETOOTH_VOICE_HINT
+	EN	Off by default. When it is on, a voice remote's microphone is posted to Lyrion Intelligence. Leave it off while another program already reads that remote.
+	FR	Désactivé par défaut. Quand il est activé, le microphone d’une télécommande vocale est envoyé à Lyrion Intelligence. Laissez-le éteint si un autre programme lit déjà cette télécommande.
+
+PLUGIN_BLUETOOTH_VOICE_ENABLE
+	EN	Send voice-remote audio to Intelligence
+	FR	Envoyer l’audio de la télécommande vocale vers Intelligence
+
+PLUGIN_BLUETOOTH_VOICE_URL
+	EN	Intelligence address
+	FR	Adresse Intelligence
+
+PLUGIN_BLUETOOTH_VOICE_TOKEN
+	EN	Ingest token
+	FR	Jeton d’ingest
+
+PLUGIN_BLUETOOTH_VOICE_TOKEN_SET
+	EN	Token set
+	FR	Jeton défini
+
+PLUGIN_BLUETOOTH_VOICE_TOKEN_UNSET
+	EN	No token
+	FR	Jeton non défini
+
+PLUGIN_BLUETOOTH_VOICE_TOKEN_HINT
+	EN	Leave the token blank to keep the saved one. It is never shown again.
+	FR	Laissez le jeton vide pour garder celui qui est enregistré. Il n’est plus affiché.
+
+PLUGIN_BLUETOOTH_VOICE_TOKEN_CLEAR
+	EN	Clear the saved token
+	FR	Effacer le jeton enregistré
+
+PLUGIN_BLUETOOTH_ERR_URL
+	EN	The Intelligence address must be an http or https URL.
+	FR	L’adresse Intelligence doit être une URL http ou https.
+
+PLUGIN_BLUETOOTH_ERR_TOKEN
+	EN	That ingest token was refused.
+	FR	Ce jeton d’ingest a été refusé.

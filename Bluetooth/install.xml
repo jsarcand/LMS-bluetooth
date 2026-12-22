@@ -5,6 +5,7 @@
 	<module>Plugins::Bluetooth::Plugin</module>
 	<version>0.2.1</version>
 	<playerMenu>EXTRAS</playerMenu>
+	<icon>html/images/MTL_icon_bluetooth.png</icon>
 	<description>PLUGIN_BLUETOOTH_DESC</description>
 	<creator>JS Arcand assisted by Grok</creator>
 	<email>info@jsarcand.com</email>

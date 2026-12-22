@@ -40,13 +40,15 @@ IDLE_S = 2.5
 
 # UI name -> wire token. Choice maps are the ones confirmed for LMD
 # and published for the others. Integers travel as decimal text.
+# Level is first: it is the value the panel is waiting on.
 FIELDS = {
+    # 0–100 on the wire. The printed −40..+12 dB label is not this number.
+    "level": {"token": "VOL", "min": 0, "max": 100},
     "mode": {
         "token": "LMD",
         "to_wire": {"music": "0", "movie": "1", "night": "2"},
         "from_wire": {"0": "music", "1": "movie", "2": "night"},
     },
-    "level": {"token": "VOL", "min": -40, "max": 12},
     "phase": {"token": "PHA", "min": 0, "max": 180},
     "polarity": {
         "token": "POL",
@@ -55,6 +57,9 @@ FIELDS = {
     },
     "lowpass": {"token": "LPF", "min": 35, "max": 120},
 }
+
+# Indications need a short settle after subscribe. Shorter than this drops the first answer.
+SUBSCRIBE_SETTLE_S = 0.15
 
 
 def encode_setting(setting: str, value: Any) -> str:
@@ -104,6 +109,43 @@ def parse_frame(text: str) -> Optional[dict[str, Any]]:
 
 def _norm(mac: str) -> str:
     return (mac or "").strip().upper()
+
+
+def progress_path(mac: str) -> str:
+    return "/tmp/lyrion-sub-ble-prog-" + _norm(mac) + ".json"
+
+
+def progress_body(ident: dict[str, Any], settings: dict[str, Any], missing: list[str]) -> dict[str, Any]:
+    """One snapshot the panel can show before the five answers are all in."""
+    complete = not missing
+    out = dict(ident)
+    out.update({
+        "ok": True,
+        "connected": True,
+        "settings": dict(settings),
+        "missing": list(missing),
+        "complete": complete,
+        "settings_readable": complete,
+        "pending": not complete,
+        "protocol": "cable-replacement-serial",
+    })
+    return out
+
+
+def write_progress(mac: str, body: dict[str, Any]) -> None:
+    path = progress_path(mac)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(body, ensure_ascii=False))
+        fh.flush()
+    os.replace(tmp, path)
+
+
+def clear_progress(mac: str) -> None:
+    try:
+        os.remove(progress_path(mac))
+    except OSError:
+        pass
 
 
 def _become_real_user() -> None:
@@ -206,7 +248,7 @@ class Bridge:
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
         return fut.result(timeout=timeout)
 
-    async def _connect(self, mac: str) -> dict[str, Any]:
+    async def _connect(self, mac: str, identify: bool = False) -> dict[str, Any]:
         t0 = time.perf_counter()
         client = self.BleakClient(mac, timeout=18.0)
         await client.connect()
@@ -215,21 +257,24 @@ class Bridge:
             "connected": True,
             "connect_s": round(time.perf_counter() - t0, 3),
         }
-        try:
-            raw = await client.read_gatt_char(CHAR_NAME)
-            ident["gap_name"] = _decode_bytes(bytes(raw))
-        except Exception as exc:
-            ident["gap_name_error"] = str(exc)
-        try:
-            raw = await client.read_gatt_char(CHAR_MFR)
-            ident["manufacturer"] = _decode_bytes(bytes(raw))
-        except Exception as exc:
-            ident["manufacturer_error"] = str(exc)
-        name = ident.get("gap_name") or ""
-        if "|" in name:
-            ident["sku"], ident["model"] = [p.strip() for p in name.split("|", 1)]
-        elif name:
-            ident["model"] = name
+        # The settings read already knows the sub from the registry. The two GAP
+        # reads are only for a hold that wants the advertised name.
+        if identify:
+            try:
+                raw = await client.read_gatt_char(CHAR_NAME)
+                ident["gap_name"] = _decode_bytes(bytes(raw))
+            except Exception as exc:
+                ident["gap_name_error"] = str(exc)
+            try:
+                raw = await client.read_gatt_char(CHAR_MFR)
+                ident["manufacturer"] = _decode_bytes(bytes(raw))
+            except Exception as exc:
+                ident["manufacturer_error"] = str(exc)
+            name = ident.get("gap_name") or ""
+            if "|" in name:
+                ident["sku"], ident["model"] = [p.strip() for p in name.split("|", 1)]
+            elif name:
+                ident["model"] = name
         # Indications are the sub's answers. The queue is drained before each frame.
         try:
             import asyncio
@@ -243,7 +288,7 @@ class Bridge:
                 self.loop.call_soon_threadsafe(queue.put_nowait, text)
 
             await client.start_notify(CHAR_CR, _on)
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(SUBSCRIBE_SETTLE_S)
             ident["subscribed"] = True
         except Exception as exc:
             ident["subscribed"] = False
@@ -279,12 +324,12 @@ class Bridge:
         client = self.clients.get(mac)
         return bool(client and getattr(client, "is_connected", False) and self.identity.get(mac, {}).get("subscribed"))
 
-    async def _ensure(self, mac: str) -> dict[str, Any]:
+    async def _ensure(self, mac: str, identify: bool = False) -> dict[str, Any]:
         if self._connected(mac):
             ident = dict(self.identity.get(mac) or {})
             ident["reused"] = True
             return ident
-        ident = await self._connect(mac)
+        ident = await self._connect(mac, identify=identify)
         ident["reused"] = False
         return ident
 
@@ -333,29 +378,30 @@ class Bridge:
             return parsed
         return None
 
+    def _publish(self, mac: str, ident: dict[str, Any], settings: dict[str, Any], missing: list[str]) -> None:
+        try:
+            write_progress(mac, progress_body(ident, settings, missing))
+        except Exception:
+            pass
+
     async def _read_all(self, mac: str) -> dict[str, Any]:
-        ident = await self._ensure(mac)
+        ident = await self._ensure(mac, identify=False)
         if not ident.get("subscribed"):
             return {"ok": False, "error": ident.get("subscribe_error") or "not_subscribed", "connected": False}
         settings: dict[str, Any] = {}
-        missing = []
+        missing = list(FIELDS.keys())
+        self._publish(mac, ident, settings, missing)
         for name, spec in FIELDS.items():
             parsed = await self._query_token(mac, spec["token"])
             if parsed is None:
-                missing.append(name)
+                if name not in missing:
+                    missing.append(name)
             else:
                 settings[name] = parsed["value"]
-        out = dict(ident)
-        out.update({
-            "ok": True,
-            "connected": True,
-            "settings": settings,
-            "missing": missing,
-            "complete": not missing,
-            "settings_readable": not missing,
-            "protocol": "cable-replacement-serial",
-        })
-        return out
+                if name in missing:
+                    missing.remove(name)
+            self._publish(mac, ident, settings, missing)
+        return progress_body(ident, settings, missing)
 
     async def _write_one(self, mac: str, setting: str, value: Any) -> dict[str, Any]:
         try:
@@ -382,6 +428,7 @@ class Bridge:
     def read_settings(self, mac: str) -> dict[str, Any]:
         mac = _norm(mac)
         self._cancel_idle(mac)
+        clear_progress(mac)
         try:
             return self._call(self._read_all(mac), timeout=28.0)
         except Exception as exc:
@@ -413,7 +460,7 @@ class Bridge:
                 ident["held"] = True
                 ident["settings_readable"] = False
                 return ident
-        ident = self._call(self._connect(mac), timeout=20.0)
+        ident = self._call(self._connect(mac, identify=True), timeout=20.0)
         ident["reused"] = False
         ident["held"] = True
         ident["settings_readable"] = bool(ident.get("subscribed"))
@@ -500,6 +547,34 @@ def handle(req: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "unknown_cmd"}
     except Exception as exc:
         return {"ok": False, "error": type(exc).__name__ + ": " + str(exc), "mac": mac}
+
+def _running_daemon_pid() -> Optional[int]:
+    if not os.path.exists(PID_PATH):
+        return None
+    try:
+        pid = int(open(PID_PATH).read().strip())
+    except Exception:
+        return None
+    if not _pid_alive(pid):
+        return None
+    return pid
+
+
+def _daemon_is_current() -> bool:
+    """A daemon started before this file was saved is still running the old read path."""
+    pid = _running_daemon_pid()
+    if not pid:
+        return False
+    proc = "/proc/%d" % pid
+    if not os.path.exists(proc):
+        return True
+    try:
+        started = os.stat(proc).st_ctime
+        script = os.path.getmtime(os.path.abspath(__file__))
+    except OSError:
+        return True
+    return started + 1.0 >= script
+
 
 def _pid_alive(pid: int) -> bool:
     try:
@@ -611,6 +686,16 @@ def _stop_daemon() -> None:
         if not _pid_alive(pid):
             break
         time.sleep(0.05)
+    # A helper blocked in bleak ignores SIGTERM. SIGKILL is the only way out.
+    if _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        for _ in range(20):
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.05)
     for path in (SOCK_PATH, PID_PATH):
         try:
             os.remove(path)
@@ -641,12 +726,22 @@ def _request_once(req: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "error": type(exc).__name__ + ": " + str(exc)}
 
+def _restart_daemon(req: dict[str, Any]) -> None:
+    mac = _norm(req.get("mac") or "")
+    _stop_daemon()
+    # SIGKILL leaves BlueZ Connected. Drop that one link so the new process can connect.
+    if mac:
+        _dbus_disconnect(mac)
+
+
 def client_request(req: dict[str, Any]) -> dict[str, Any]:
+    if _running_daemon_pid() and not _daemon_is_current():
+        _restart_daemon(req)
     resp = _request_once(req)
     err = str(resp.get("error") or "")
     # An older daemon misses read/write. One born as real-uid root is rejected by D-Bus.
     if resp.get("error") == "unknown_cmd" or "REJECTED" in err or "BleakBluetoothNotAvailable" in err:
-        _stop_daemon()
+        _restart_daemon(req)
         resp = _request_once(req)
     return resp
 

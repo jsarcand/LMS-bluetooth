@@ -8,8 +8,8 @@
     <plugin name="Bluetooth" version="0.2.1" minTarget="8.0" maxTarget="*">
       <title lang="EN">Bluetooth</title>
       <title lang="FR">Bluetooth</title>
-      <desc lang="EN">Registry of Bluetooth devices, their player and their drift. The bridge is told afterwards. Nothing starts playing.</desc>
-      <desc lang="FR">Registre des dispositifs Bluetooth, de leur platine et du drift. Le bridge est prévenu ensuite. Rien ne se met à jouer.</desc>
+      <desc lang="EN">Bluetooth gateway. Headphones and speakers become their own players. A source, a remote, or a subwoofer stays linked to a player you choose. Nothing starts playing on its own.</desc>
+      <desc lang="FR">Passerelle Bluetooth. Un casque ou une enceinte devient sa propre platine. Une source, une télécommande ou un caisson reste lié à la platine choisie. Rien ne se met à jouer tout seul.</desc>
       <changes lang="EN">0.2.1: Settings work on their own. A local headphone or speaker can be paired again. Voice audio can be sent to Lyrion Intelligence.</changes>
       <changes lang="FR">0.2.1 : Réglages autonomes. Un casque ou une enceinte locale peut être réappairé. L'audio vocal peut être envoyé vers Lyrion Intelligence.</changes>
       <category>hardware</category>

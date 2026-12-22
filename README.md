@@ -1,128 +1,285 @@
 # LMS-Bluetooth
 
-This is both a lyrion plugin and a PiCorePlayer bridge that allows management, connection and allocation of bluetooth devices discovered by the PcP computer.  It allows the virtual attribution of a bluetooth remote control to an audio endpoint, the automatic configuration of a bluetooth speaker as a Lyrion endpoint, the control of BluetoothLE subwoofers (Martin Logan / Paradigm / SVS (untested)) and low latency bluetooth audio transfer to any LMS endpoint resulting in synced A/V.  
-The bridge is controllable from
-within the Lyrion interface.
-Many such bridges can be run on the network and the Lyrion plugin will auto-detect these.
+Bluetooth gateway for [Lyrion Music Server](https://lyrion.org/). The computer that runs Lyrion pairs the devices. Headphones and Bluetooth speakers become their own players. A source, a remote, or a subwoofer stays linked to a player you choose. Nothing starts playing on its own.
 
-A Raspberry Pi holds eight Bluetooth devices on its built-in radio. An extra dongle raises that number. The bridge can be installed on several computers. Turn on at most two audio streams at a time.
+A Pi’s built-in radio holds about eight devices. A USB dongle raises that number. You can run a gateway on more than one computer. Keep at most two Bluetooth audio streams playing at once.
 
-Version 0.2.1.
+Version 0.2.1. Lyrion 8.0 or newer.
 
 [Lire en français](#français)
 
-## Lyrion repository
+## Install from Lyrion
 
-In Settings → Plugins → additional repositories, add:
+The computer still needs BlueZ, BlueALSA, and Python, as in the guide for your system below. Then, in Lyrion:
 
-https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/repo.xml
+1. Settings → Plugins → additional repositories. Add:
 
-Lyrion downloads `Bluetooth-0.2.1.zip` and checks its SHA1. The archive contains a `Bluetooth/` folder with `install.xml` at the plugin root.
+   https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/repo.xml
 
-The player menu can read the page with `bluetooth page noscan:1`. That returns the known cards and does not scan. The Bluetooth menu itself still scans. Identity lookups and subwoofer reads run in another process, so they do not freeze Lyrion.
+2. Install **Bluetooth** and restart Lyrion once.
 
-Extras → Bluetooth, on a player, lists the inputs linked to that player. Choosing one starts it. The same menu groups that player's drift and subwoofer settings. The plugin settings page in Lyrion edits the same registry: devices, links, drift, output players, subwoofer settings, inputs, and bridges. Standard Material Skin shows that page in its settings frame.
-
-## Headphones, speakers, and re-pairing
-
-A local headphone or speaker, one that has no bridge, becomes its own Lyrion player. The player is present while the link is up. Headphones follow the connection. A speaker set to stay available keeps its player. Powering that player on connects the speaker, and powering it off disconnects it. Removing that device in the plugin runs `bluetoothctl remove`, so BlueZ drops the bond, and the paired list is refreshed. For three minutes the plugin does not adopt that address back from a stale paired list. Adding the device asks BlueZ first. When BlueZ already reports `Paired: yes`, the bond is left as it is. Otherwise the plugin scans, pairs, trusts, and connects, and it does not remove a bond on that path. A subwoofer, a remote, an input, or a device that belongs to a bridge is dropped from the Lyrion registry only.
-
-When that local output is its own player and a connection fails, the plugin can pair it again. It does this when the link key is missing (`br-connection-key-missing`), when authentication fails (`AuthenticationFailed`, `AuthenticationRejected`, or `AuthenticationCanceled`), or when a fresh `bluetoothctl info` says `Paired: no` or that the device is not available. A connect log that only says the device is unpaired or not available is ignored. A device that is paired and merely disconnected is left alone, so headphones that are off or out of range stay paired.
-
-The plugin tries twice. After the second try it waits 10 minutes, then the count starts again. A link that is paired and connected clears the count at once. A repair already in progress is left to finish, and a stale lock is dropped after 3 minutes. No repair starts while a Bluetooth input is playing, or during the 3 minutes after the device was removed. The info snapshot has to be from the last 45 seconds. A leftover connect log older than a day is ignored.
-
-That repair removes the device, scans for classic Bluetooth, pairs, trusts, and connects. Headphones have to be in pairing mode before a new link key can be made. Power on alone is not enough. When BlueZ then reports `Paired: yes`, the plugin runs `sudo -n filetool.sh -b`, with a 60 second limit when `timeout` is installed, so piCorePlayer keeps the new link key. If that backup fails, the log says to run `sudo filetool.sh -b` by hand. An add that finds the device already paired does not run this backup.
-
-## Remote profiles
-
-A handheld remote is labeled when it is adopted from a scan or from the paired list. The label is stored as the device profile. `g20s` is a name that contains G20S, with or without the word remote. `xiaomi` is a remote whose name also contains Xiaomi or Mi Box. `firetv` is a remote whose name also contains Fire TV, FireTV, or Amazon. Any other remote gets an empty profile. The Fire TV stick has no "remote" in its name, so it stays an input. These three profiles are names only. This plugin does not map them to buttons.
-
-## Voice audio
-
-The settings page can send a voice remote's microphone to Lyrion Intelligence. It is off by default, so it does not read the remote while another program already does. Turning it on starts `Bluetooth/bt-voice.py`. Turning it off stops that process from its pid file. The microphone button is HID report 1, usage `0x221`. While it is held, report 3 is IMA-ADPCM and is decoded to 16 kHz mono 16-bit PCM. Each phrase is posted to the Intelligence ingest (by default `http://127.0.0.1:9000/plugins/Intelligence/ingest`) with `destination=intelligence`, the linked player's id, and the ingest token. The token is kept in the plugin preferences and in a private file. The page never shows it again. The address has to be `http` or `https`.
-
-## Playback buttons
-
-`Bluetooth/bt-keys.py` registers one AVRCP player for each open headphone or speaker endpoint. BlueZ 5.84 is given an MPRIS player on the bus name `org.lyrion.Bluetooth`, with control allowed, which is what makes the headset buttons arrive. Play, pause, play/pause, stop, next, and previous become Lyrion CLI commands for that player only. The call returns before Lyrion answers. Pause sends `pause 1`. Previous restarts the track when more than 3 seconds have elapsed, and otherwise goes to the previous track. The process sends a command only when a button is pressed. The plugin starts and stops it.
-
-`Bluetooth/dbus/lyrion-bluetooth.conf` lets user `tc` own `org.lyrion.Bluetooth`, and lets root, which is how `bluetoothd` runs, call that name. On piCorePlayer, copy the file to `/usr/local/etc/dbus-1/system.d/lyrion-bluetooth.conf` and reload the system bus. The extension copies the file into the plugin directory only.
-
-`Bluetooth/bt-meta.py` runs the other way. It polls BlueZ and writes the track title, artist, album, duration, and position where Lyrion can read them. The time shown on the player follows that position. The audio stream is not seeked. It also mirrors BlueALSA volume and the Lyrion volume, 0–127 against 0–100, and ignores a change smaller than 2. Soft volume stays off, so the two controls are not stacked. The plugin starts this watcher as well.
-
-## Subwoofer reads
-
-MartinLogan and Paradigm share the ASCII frames. The level on the wire is an integer from 0 to 100. `VOL38;` is level 38. The printed −40 to +12 dB label is a different scale. A settings read skips the GAP name and the manufacturer. It waits 0.15 s after subscribe, asks for the level first, and writes a partial result after each answer so the panel can show it before the other four arrive. The read is complete only when mode, level, phase, polarity, and low-pass are all present. A helper still running from an older copy of the script is stopped, with SIGKILL if it ignores SIGTERM, and that sub's link is dropped so the new process can connect. SVS stays a separate frame and is not sent.
+Settings → Bluetooth is the registry. On a player, Extras → Bluetooth lists the inputs linked to that player.
 
 ## piCorePlayer
 
-The extension is `pcp/lms-bluetooth.tcz` (gzip, 16K blocks, the same as the other extensions on piCorePlayer 11). Copy these three files into the tce optional directory (`/etc/sysconfig/tcedir/optional`):
+Lyrion is already running, and Bluetooth is on in the piCorePlayer web page.
 
-- `lms-bluetooth.tcz`
-- `lms-bluetooth.tcz.md5.txt`
-- `lms-bluetooth.tcz.dep`
+1. From the piCorePlayer extensions page, install these if they are not already loaded: `python3.11`, `python3.11-bleak`, `dbus-python3.11`, `pcp-bt`, `bluez-alsa`. `slimserver.tcz` is already there when Lyrion runs.
 
-Add `lms-bluetooth.tcz` to `onboot.lst` if it should load at every boot. Load it with `tce-load -i lms-bluetooth`, or reboot. The extension copies the plugin into both Lyrion cache trees. It does not restart Lyrion and it does not start playback. Restart Lyrion once so the new files are loaded.
+2. On the Pi, as `tc`:
 
-`lms-bluetooth.tcz.dep` asks for `slimserver.tcz`, `python3.11.tcz`, `python3.11-bleak.tcz`, `dbus-python3.11.tcz`, `pcp-bt.tcz`, and `bluez-alsa.tcz`.
+```sh
+cd /tmp
+wget -O lms-bluetooth.tcz https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/pcp/lms-bluetooth.tcz
+wget -O lms-bluetooth.tcz.md5.txt https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/pcp/lms-bluetooth.tcz.md5.txt
+wget -O lms-bluetooth.tcz.dep https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/pcp/lms-bluetooth.tcz.dep
+sudo cp lms-bluetooth.tcz lms-bluetooth.tcz.md5.txt lms-bluetooth.tcz.dep /etc/sysconfig/tcedir/optional/
+grep -qx lms-bluetooth.tcz /etc/sysconfig/tcedir/onboot.lst || echo lms-bluetooth.tcz | sudo tee -a /etc/sysconfig/tcedir/onboot.lst
+tce-load -i lms-bluetooth
+```
+
+If `tce-load` names a missing extension, install that extension from the piCorePlayer page and run `tce-load -i lms-bluetooth` again.
+
+The extension copies the plugin into both Lyrion cache trees. It does not restart Lyrion and it does not start playback.
+
+3. Headset buttons need the D-Bus policy. This reload does not restart BlueZ. A BlueZ restart drops BlueALSA.
+
+```sh
+sudo cp /usr/local/share/lms-bluetooth/Bluetooth/dbus/lyrion-bluetooth.conf /usr/local/etc/dbus-1/system.d/
+dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig
+```
+
+The policy is for user `tc`, which is the piCorePlayer account.
+
+4. A BLE remote or a MartinLogan / Paradigm sub needs the HID-over-GATT plugin. If `/usr/local/etc/init.d/bluez` starts `bluetoothd` with `--noplugin=hog`, remove that option. Experimental mode has to be on: `--experimental` on that same line, or `Experimental = true` in `/usr/local/etc/bluetooth/main.conf`. Restarting Bluetooth disconnects devices. Start BlueALSA again afterwards:
+
+```sh
+sudo /usr/local/etc/init.d/bluez restart
+sudo /usr/local/etc/init.d/bluealsa start
+```
+
+5. Restart Lyrion once from the piCorePlayer LMS page.
+
+6. piCorePlayer keeps pairings in RAM. Save the card after this install, and again after you pair a device:
+
+```sh
+sudo filetool.sh -b
+```
+
+The same backup is the Backup button on the piCorePlayer main page.
+
+A set-top that only lists speakers (a Fire TV, for example) will not show the Pi until the adapter looks like a speaker. In `/usr/local/etc/bluetooth/main.conf` set `Class = 0x000414`, make the adapter discoverable, pair, then turn discoverable off. Save with `filetool.sh -b`.
+
+## Debian
+
+These steps match the paths the plugin actually opens. The Lyrion user below is the account that runs the server. On the Debian package that is usually `squeezeboxserver`.
+
+1. Install the audio stack. `bluez-alsa-utils` is BlueALSA. The Debian build has SBC and LDAC. AAC is not in that package.
+
+```sh
+sudo apt install bluez bluez-alsa-utils python3 python3-bleak python3-dbus squeezelite alsa-utils
+```
+
+If `python3` is older than 3.11, install the `python3.11` package and use that binary in the link below.
+
+2. The helpers look up fixed paths. `PREFS` is the prefs directory Lyrion already uses. On the Debian package it is `/var/lib/squeezeboxserver/prefs`.
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -sf "$(command -v python3)" /usr/local/bin/python3.11
+sudo ln -sf "$(command -v squeezelite)" /usr/local/bin/squeezelite
+sudo mkdir -p /usr/local/slimserver
+sudo ln -sfn "$PREFS" /usr/local/slimserver/prefs
+```
+
+`/usr/local/bin` has to stay on the default `PATH`, because one helper is started as `python3.11`.
+
+3. Add the repository in Settings → Plugins, install **Bluetooth**, and restart Lyrion once. That writes the plugin into the directory this Lyrion package uses.
+
+4. Put the Lyrion user in the `bluetooth` and `audio` groups, then restart Lyrion so the new groups apply:
+
+```sh
+sudo usermod -aG bluetooth,audio squeezeboxserver
+```
+
+5. The D-Bus policy shipped in the plugin names user `tc`. On Debian, copy `Bluetooth/dbus/lyrion-bluetooth.conf` from the installed plugin, change `tc` to the Lyrion user, and install it where Debian reads system policy:
+
+```sh
+sudo cp lyrion-bluetooth.conf /etc/dbus-1/system.d/lyrion-bluetooth.conf
+sudo systemctl reload dbus
+```
+
+`reload` does not drop Bluetooth devices.
+
+6. Start BlueALSA, and leave it enabled:
+
+```sh
+sudo systemctl enable --now bluez-alsa
+```
+
+If that unit name is different on your release, `systemctl list-units '*alsa*'` shows the one the package installed.
+
+7. BLE remotes and MartinLogan / Paradigm subs need experimental BlueZ, with the HID-over-GATT plugin left on. In `/etc/bluetooth/main.conf`, under `[General]`:
+
+```
+Experimental = true
+```
+
+Do not set `Experimental = false`, and do not start `bluetoothd` with `--noplugin=hog`. Then:
+
+```sh
+sudo systemctl restart bluetooth
+sudo systemctl restart bluez-alsa
+```
+
+Pairings are stored in `/var/lib/bluetooth` and stay across reboots. There is no `filetool.sh` step on Debian.
+
+A set-top that only lists speakers needs the adapter to look like one. In `/etc/bluetooth/main.conf` set `Class = 0x000414`, make the adapter discoverable, pair, then turn discoverable off.
+
+## After installation
+
+Associate a device in Settings → Bluetooth. A headphone or a speaker becomes a player while it is connected. Powering that player on connects it. An input, a remote, or a subwoofer stays on the player you pick. Choose an input under Extras → Bluetooth when you want it to play. Play and pause on a headphone or a speaker control that player. The delay next to an input is how far that player sits from the picture.
+
+Source: <https://github.com/jsarcand/LMS-bluetooth>
 
 ## Français
 
-Plugin Lyrion. Il tient le registre des dispositifs Bluetooth, de leur platine et du drift. Le bridge est prévenu ensuite. Rien ne se met à jouer.
+Passerelle Bluetooth pour Lyrion. L’ordinateur qui fait tourner Lyrion appaire les appareils. Un casque ou une enceinte Bluetooth devient sa propre platine. Une source, une télécommande ou un caisson reste lié à la platine que vous choisissez. Rien ne se met à jouer tout seul.
 
-Un Raspberry Pi garde huit appareils Bluetooth sur sa radio intégrée. Un dongle supplémentaire augmente ce nombre. La passerelle peut être installée sur plusieurs ordinateurs. N’activez que deux flux à la fois.
+La radio intégrée d’un Pi tient environ huit appareils. Un dongle USB augmente ce nombre. La passerelle peut tourner sur plusieurs ordinateurs. Ne laissez pas plus de deux flux audio Bluetooth jouer en même temps.
 
-Version 0.2.1.
+Version 0.2.1. Lyrion 8.0 ou plus récent.
 
-### Dépôt Lyrion
+### Installer depuis Lyrion
 
-Dans Réglages → Greffons → dépôts supplémentaires :
+L’ordinateur doit déjà avoir BlueZ, BlueALSA et Python, comme dans le guide de votre système plus bas. Ensuite, dans Lyrion :
 
-https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/repo.xml
+1. Réglages → Greffons → dépôts supplémentaires. Ajoutez :
 
-Lyrion télécharge `Bluetooth-0.2.1.zip` et vérifie son SHA1. L’archive contient un dossier `Bluetooth/` avec `install.xml` à la racine du plugin.
+   https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/repo.xml
 
-Le menu de la platine peut lire la page avec `bluetooth page noscan:1`. Cela renvoie les cartes déjà connues, sans balayage. Le menu Bluetooth lui-même balaie encore. Les lectures d’identité et du caisson tournent dans un autre processus, donc elles ne figent pas Lyrion.
+2. Installez **Bluetooth** et relancez Lyrion une fois.
 
-Extras → Bluetooth, sur une platine, liste les entrées liées à cette platine. L’appui en démarre une. Le même menu regroupe le drift et les réglages du caisson de cette platine. La page de réglages du plugin dans Lyrion édite le même registre : dispositifs, liens, drift, platines de sortie, réglages du caisson, entrées et bridges. Le Material Skin standard affiche cette page dans son cadre de réglages.
-
-### Écouteurs, haut-parleurs et nouvel appairage
-
-Un casque ou une enceinte sans bridge, sur l’adaptateur local, devient sa propre platine Lyrion. La platine est là tant que le lien est ouvert. Les écouteurs suivent la connexion. Une enceinte réglée pour rester disponible garde sa platine. Allumer cette platine connecte l’enceinte, et l’éteindre la déconnecte. Retirer cet appareil dans le plugin lance `bluetoothctl remove` : BlueZ oublie l’appairage, et la liste des appareils appairés est relue. Pendant trois minutes, le plugin ne reprend pas cette adresse depuis une liste périmée. L’ajout interroge BlueZ d’abord. Si BlueZ répond déjà `Paired: yes`, le lien reste tel quel. Sinon le plugin balaie, appaire, fait confiance et connecte, sans retirer un lien sur ce chemin. Un caisson, une télécommande, une entrée, ou un appareil qui appartient à un bridge, est seulement retiré du registre Lyrion.
-
-Quand cette sortie locale est sa propre platine et qu’une connexion échoue, le plugin peut l’appairer de nouveau. Il le fait si la clé de lien manque (`br-connection-key-missing`), si l’authentification échoue (`AuthenticationFailed`, `AuthenticationRejected` ou `AuthenticationCanceled`), ou si un `bluetoothctl info` récent dit `Paired: no` ou que l’appareil n’est pas disponible. Un journal de connexion qui dit seulement que l’appareil n’est pas appairé, ou qu’il n’est pas disponible, est ignoré. Un appareil appairé et simplement déconnecté est laissé tranquille : des écouteurs éteints ou hors de portée restent appairés.
-
-Le plugin essaie deux fois. Après le second essai, il attend 10 minutes, puis le compte repart. Un lien appairé et connecté remet le compte à zéro tout de suite. Un essai déjà en cours va au bout, et un verrou périmé est levé après 3 minutes. Aucun essai ne démarre pendant qu’une entrée Bluetooth joue, ni pendant les 3 minutes qui suivent un retrait. L’instantané `info` doit dater des 45 dernières secondes. Un journal de connexion de plus d’un jour est ignoré.
-
-Cet essai retire l’appareil, balaie le Bluetooth classique, appaire, fait confiance et connecte. Les écouteurs doivent être en mode appairage pour une nouvelle clé. Les allumer ne suffit pas. Quand BlueZ répond ensuite `Paired: yes`, le plugin lance `sudo -n filetool.sh -b`, limité à 60 secondes si `timeout` est installé, pour garder la clé sur la carte piCorePlayer. Si cette sauvegarde échoue, le journal demande de lancer `sudo filetool.sh -b` à la main. Un ajout qui trouve l’appareil déjà appairé ne lance pas cette sauvegarde.
-
-### Profils de télécommandes
-
-Une télécommande est étiquetée quand elle est adoptée depuis un balayage ou depuis la liste appairée. L’étiquette est enregistrée comme profil de l’appareil. `g20s` est un nom qui contient G20S, avec ou sans le mot remote. `xiaomi` est une télécommande dont le nom contient aussi Xiaomi ou Mi Box. `firetv` est une télécommande dont le nom contient aussi Fire TV, FireTV ou Amazon. Toute autre télécommande a un profil vide. Le Fire TV stick n’a pas « remote » dans son nom, donc il reste une entrée. Ces trois profils sont des noms. Ce plugin ne les traduit pas en touches.
-
-### Audio vocal
-
-La page de réglages peut envoyer le microphone d’une télécommande vocale à Lyrion Intelligence. C’est éteint par défaut, donc la télécommande n’est pas lue tant qu’un autre programme la lit déjà. L’activer lance `Bluetooth/bt-voice.py`. Le désactiver arrête ce processus à partir de son fichier pid. Le bouton du microphone est le rapport HID 1, usage `0x221`. Pendant qu’il est tenu, le rapport 3 est de l’IMA-ADPCM, décodé en PCM 16 kHz mono 16 bits. Chaque phrase est envoyée à l’ingest Intelligence (par défaut `http://127.0.0.1:9000/plugins/Intelligence/ingest`) avec `destination=intelligence`, l’identifiant de la platine liée et le jeton d’ingest. Le jeton reste dans les préférences du plugin et dans un fichier privé. La page ne le réaffiche pas. L’adresse doit être `http` ou `https`.
-
-### Touches de lecture
-
-`Bluetooth/bt-keys.py` enregistre un lecteur AVRCP pour chaque sortie casque ou enceinte ouverte. BlueZ 5.84 reçoit un lecteur MPRIS sur le nom de bus `org.lyrion.Bluetooth`, avec le contrôle autorisé, ce qui fait arriver les touches du casque. Lecture, pause, lecture/pause, arrêt, suivant et précédent deviennent des commandes CLI Lyrion pour cette platine seulement. L’appel revient avant la réponse de Lyrion. Pause envoie `pause 1`. Précédent reprend la piste au début après 3 secondes, sinon il passe à la piste précédente. Le processus n’envoie une commande que lorsqu’une touche est pressée. Le plugin le démarre et l’arrête.
-
-`Bluetooth/dbus/lyrion-bluetooth.conf` permet à l’utilisateur `tc` de posséder `org.lyrion.Bluetooth`, et à root, sous lequel tourne `bluetoothd`, d’appeler ce nom. Sur piCorePlayer, copier le fichier vers `/usr/local/etc/dbus-1/system.d/lyrion-bluetooth.conf` et recharger le bus système. L’extension copie le fichier seulement dans le dossier du plugin.
-
-`Bluetooth/bt-meta.py` va dans l’autre sens. Il interroge BlueZ et écrit le titre, l’artiste, l’album, la durée et la position là où Lyrion peut les lire. Le temps affiché suit cette position. Le flux audio n’est pas déplacé. Il aligne aussi le volume BlueALSA et le volume Lyrion, 0–127 face à 0–100, et ignore un écart de moins de 2. Le volume logiciel reste éteint, donc les deux réglages ne s’additionnent pas. Le plugin démarre aussi cet assistant.
-
-### Lectures du caisson
-
-MartinLogan et Paradigm partagent les trames ASCII. Le niveau sur le fil est un entier de 0 à 100. `VOL38;` est le niveau 38. L’étiquette imprimée −40 à +12 dB est une autre échelle. Une lecture des réglages saute le nom GAP et le fabricant. Elle attend 0,15 s après l’abonnement, demande le niveau en premier, et écrit un résultat partiel après chaque réponse pour que le panneau puisse l’afficher avant les quatre autres. La lecture est complète seulement quand le mode, le niveau, la phase, la polarité et le passe-bas sont tous là. Un assistant encore lancé depuis une copie plus ancienne du script est arrêté, avec SIGKILL s’il ignore SIGTERM, et le lien de ce caisson est coupé pour que le nouveau processus puisse se connecter. SVS reste une trame à part et n’est pas envoyé.
+Réglages → Bluetooth est le registre. Sur une platine, Extras → Bluetooth liste les entrées liées à cette platine.
 
 ### piCorePlayer
 
-L’extension est `pcp/lms-bluetooth.tcz` (gzip, blocs de 16K, comme les autres extensions de piCorePlayer 11). Copier ces trois fichiers dans le dossier optional de tce (`/etc/sysconfig/tcedir/optional`) :
+Lyrion tourne déjà, et le Bluetooth est activé dans la page web de piCorePlayer.
 
-- `lms-bluetooth.tcz`
-- `lms-bluetooth.tcz.md5.txt`
-- `lms-bluetooth.tcz.dep`
+1. Dans la page des extensions piCorePlayer, installez celles qui manquent : `python3.11`, `python3.11-bleak`, `dbus-python3.11`, `pcp-bt`, `bluez-alsa`. `slimserver.tcz` est déjà là si Lyrion tourne.
 
-Ajouter `lms-bluetooth.tcz` à `onboot.lst` si l’extension doit se charger à chaque démarrage. La charger avec `tce-load -i lms-bluetooth`, ou redémarrer. L’extension copie le plugin dans les deux arbres de cache de Lyrion. Elle ne relance pas Lyrion et ne démarre aucune lecture. Relancer Lyrion une fois pour prendre les nouveaux fichiers.
+2. Sur le Pi, en tant que `tc` :
 
-`lms-bluetooth.tcz.dep` demande `slimserver.tcz`, `python3.11.tcz`, `python3.11-bleak.tcz`, `dbus-python3.11.tcz`, `pcp-bt.tcz` et `bluez-alsa.tcz`.
+```sh
+cd /tmp
+wget -O lms-bluetooth.tcz https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/pcp/lms-bluetooth.tcz
+wget -O lms-bluetooth.tcz.md5.txt https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/pcp/lms-bluetooth.tcz.md5.txt
+wget -O lms-bluetooth.tcz.dep https://raw.githubusercontent.com/jsarcand/LMS-bluetooth/main/pcp/lms-bluetooth.tcz.dep
+sudo cp lms-bluetooth.tcz lms-bluetooth.tcz.md5.txt lms-bluetooth.tcz.dep /etc/sysconfig/tcedir/optional/
+grep -qx lms-bluetooth.tcz /etc/sysconfig/tcedir/onboot.lst || echo lms-bluetooth.tcz | sudo tee -a /etc/sysconfig/tcedir/onboot.lst
+tce-load -i lms-bluetooth
+```
+
+Si `tce-load` nomme une extension manquante, installez-la depuis la page piCorePlayer, puis relancez `tce-load -i lms-bluetooth`.
+
+L’extension copie le plugin dans les deux arbres de cache de Lyrion. Elle ne relance pas Lyrion et ne démarre aucune lecture.
+
+3. Les touches du casque ont besoin de la politique D-Bus. Ce rechargement ne redémarre pas BlueZ. Un redémarrage de BlueZ coupe BlueALSA.
+
+```sh
+sudo cp /usr/local/share/lms-bluetooth/Bluetooth/dbus/lyrion-bluetooth.conf /usr/local/etc/dbus-1/system.d/
+dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig
+```
+
+La politique vise l’utilisateur `tc`, le compte piCorePlayer.
+
+4. Une télécommande BLE ou un caisson MartinLogan / Paradigm a besoin du greffon HID-over-GATT. Si `/usr/local/etc/init.d/bluez` lance `bluetoothd` avec `--noplugin=hog`, retirez cette option. Le mode expérimental doit être actif : `--experimental` sur la même ligne, ou `Experimental = true` dans `/usr/local/etc/bluetooth/main.conf`. Redémarrer le Bluetooth déconnecte les appareils. Relancez BlueALSA ensuite :
+
+```sh
+sudo /usr/local/etc/init.d/bluez restart
+sudo /usr/local/etc/init.d/bluealsa start
+```
+
+5. Relancez Lyrion une fois depuis la page LMS de piCorePlayer.
+
+6. piCorePlayer garde les appairages en mémoire vive. Enregistrez la carte après cette installation, et encore après chaque appairage :
+
+```sh
+sudo filetool.sh -b
+```
+
+Le bouton Backup de la page principale piCorePlayer fait la même chose.
+
+Un boîtier qui ne liste que des enceintes (un Fire TV, par exemple) ne montre le Pi que si l’adaptateur ressemble à une enceinte. Dans `/usr/local/etc/bluetooth/main.conf`, mettez `Class = 0x000414`, rendez l’adaptateur visible, appairez, puis retirez le mode visible. Enregistrez avec `filetool.sh -b`.
+
+### Debian
+
+Ces étapes correspondent aux chemins que le plugin ouvre vraiment. L’utilisateur Lyrion est le compte qui fait tourner le serveur. Avec le paquet Debian, c’est en général `squeezeboxserver`.
+
+1. Installez la pile audio. `bluez-alsa-utils` fournit BlueALSA. La version Debian a SBC et LDAC. L’AAC n’est pas dans ce paquet.
+
+```sh
+sudo apt install bluez bluez-alsa-utils python3 python3-bleak python3-dbus squeezelite alsa-utils
+```
+
+Si `python3` est plus ancien que 3.11, installez le paquet `python3.11` et utilisez ce binaire dans le lien plus bas.
+
+2. Les assistants cherchent des chemins fixes. `PREFS` est le dossier de préférences que Lyrion utilise déjà. Avec le paquet Debian, c’est `/var/lib/squeezeboxserver/prefs`.
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -sf "$(command -v python3)" /usr/local/bin/python3.11
+sudo ln -sf "$(command -v squeezelite)" /usr/local/bin/squeezelite
+sudo mkdir -p /usr/local/slimserver
+sudo ln -sfn "$PREFS" /usr/local/slimserver/prefs
+```
+
+`/usr/local/bin` doit rester dans le `PATH` par défaut, parce qu’un assistant est lancé sous le nom `python3.11`.
+
+3. Ajoutez le dépôt dans Réglages → Greffons, installez **Bluetooth**, et relancez Lyrion une fois. Le plugin se place dans le dossier que ce paquet Lyrion utilise.
+
+4. Mettez l’utilisateur Lyrion dans les groupes `bluetooth` et `audio`, puis relancez Lyrion pour qu’il prenne les groupes :
+
+```sh
+sudo usermod -aG bluetooth,audio squeezeboxserver
+```
+
+5. La politique D-Bus livrée avec le plugin nomme l’utilisateur `tc`. Sous Debian, copiez `Bluetooth/dbus/lyrion-bluetooth.conf` depuis le plugin installé, remplacez `tc` par l’utilisateur Lyrion, et placez le fichier là où Debian lit les politiques système :
+
+```sh
+sudo cp lyrion-bluetooth.conf /etc/dbus-1/system.d/lyrion-bluetooth.conf
+sudo systemctl reload dbus
+```
+
+`reload` ne coupe pas les appareils Bluetooth.
+
+6. Démarrez BlueALSA et laissez-le actif :
+
+```sh
+sudo systemctl enable --now bluez-alsa
+```
+
+Si le nom de l’unité diffère sur votre version, `systemctl list-units '*alsa*'` montre celle que le paquet a installée.
+
+7. Les télécommandes BLE et les caissons MartinLogan / Paradigm ont besoin du mode expérimental de BlueZ, avec le greffon HID-over-GATT laissé actif. Dans `/etc/bluetooth/main.conf`, sous `[General]` :
+
+```
+Experimental = true
+```
+
+Ne mettez pas `Experimental = false`, et ne lancez pas `bluetoothd` avec `--noplugin=hog`. Ensuite :
+
+```sh
+sudo systemctl restart bluetooth
+sudo systemctl restart bluez-alsa
+```
+
+Les appairages restent dans `/var/lib/bluetooth` après un redémarrage. Il n’y a pas d’étape `filetool.sh` sous Debian.
+
+Un boîtier qui ne liste que des enceintes a besoin que l’adaptateur y ressemble. Dans `/etc/bluetooth/main.conf`, mettez `Class = 0x000414`, rendez l’adaptateur visible, appairez, puis retirez le mode visible.
+
+### Ensuite
+
+Associez un appareil dans Réglages → Bluetooth. Un casque ou une enceinte devient une platine tant qu’il est connecté. Allumer cette platine le connecte. Une entrée, une télécommande ou un caisson reste sur la platine choisie. Choisissez une entrée sous Extras → Bluetooth quand vous voulez l’entendre. Lecture et pause sur un casque ou une enceinte commandent cette platine. Le décalage à côté d’une entrée règle l’écart entre cette platine et l’image.
+
+Sources : <https://github.com/jsarcand/LMS-bluetooth>

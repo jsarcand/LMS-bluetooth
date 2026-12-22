@@ -9,7 +9,7 @@ require "$FindBin::Bin/../Bluetooth/Registry.pm";
 
 my $state = { bridges => [], devices => [], links => [] };
 
-ok(Plugins::Bluetooth::Registry::add_bridge($state, { id => 'audio', host => '192.168.1.4', port => 8765, name => 'Audio', token => 'secret' })->{ok});
+ok(Plugins::Bluetooth::Registry::add_bridge($state, { id => 'audio', host => '192.0.2.10', port => 8765, name => 'Audio', token => 'secret' })->{ok});
 is(Plugins::Bluetooth::Registry::view($state)->{bridges}[0]{has_token}, 1);
 ok(!exists Plugins::Bluetooth::Registry::view($state)->{bridges}[0]{token});
 
@@ -58,8 +58,8 @@ is(Plugins::Bluetooth::Registry::remote_profile('WiiM Voice Remote'), '');
 is(Plugins::Bluetooth::Registry::role_from_name('Salon Headphones'), 'output');
 
 my $scan = <<'SCAN';
-[NEW] Device 60:EF:AB:51:7B:6E S2306|Dynamo 10
-[NEW] Device 60:EF:AB:27:65:8A S2303|Abyss 8
+[NEW] Device 02:00:00:00:00:12 S2306|Dynamo 10
+[NEW] Device 02:00:00:00:00:11 S2303|Abyss 8
 [NEW] Device AA:BB:CC:DD:EE:01 Living Room Fire TV
 SCAN
 my $rows = Plugins::Bluetooth::Registry::rows_from_scan($scan);
@@ -72,16 +72,16 @@ my $adopted = Plugins::Bluetooth::Registry::adopt_subs($empty, $rows);
 is(scalar @$adopted, 2);
 is($empty->{devices}[0]{role}, 'subwoofer');
 is(scalar @{ Plugins::Bluetooth::Registry::adopt_subs($empty, $rows) }, 0);
-my $chg = "[CHG] Device 60:EF:AB:27:65:8A RSSI: -60\n";
-ok(grep { $_ eq '60:EF:AB:27:65:8A' } @{ Plugins::Bluetooth::Registry::macs_from_scan($chg) });
-my $colored = "[\e[0;92mNEW\e[0m] Device 60:EF:AB:27:65:8A S2303|Abyss 8\n";
+my $chg = "[CHG] Device 02:00:00:00:00:11 RSSI: -60\n";
+ok(grep { $_ eq '02:00:00:00:00:11' } @{ Plugins::Bluetooth::Registry::macs_from_scan($chg) });
+my $colored = "[\e[0;92mNEW\e[0m] Device 02:00:00:00:00:11 S2303|Abyss 8\n";
 my $colored_rows = Plugins::Bluetooth::Registry::rows_from_scan($colored);
 is($colored_rows->[0]{name}, 'Abyss 8');
 is($colored_rows->[0]{role}, 'subwoofer');
 
-my $paired = "Device 68:13:F3:FB:82:EA Jean-Sebastien's Fire TV\n[CHG] Device 60:EF:AB:27:65:8A RSSI: -60\n";
+my $paired = "Device 02:00:00:00:00:22 Living Room Fire TV\n[CHG] Device 02:00:00:00:00:11 RSSI: -60\n";
 my $prows = Plugins::Bluetooth::Registry::rows_from_paired($paired);
-is($prows->[0]{name}, "Jean-Sebastien's Fire TV");
+is($prows->[0]{name}, "Living Room Fire TV");
 is($prows->[0]{role}, 'input');
 is($prows->[0]{profile}, 'a2dp-input');
 my $handset = "Device AA:BB:CC:DD:EE:02 Amazon Fire TV Remote\n";
@@ -130,7 +130,7 @@ is(Plugins::Bluetooth::Registry::output_kind('LE_WH-H900N (h.ear)'), 'headphone'
 is(Plugins::Bluetooth::Registry::role_from_name('LE_WH-H900N (h.ear)'), 'output');
 is(Plugins::Bluetooth::Registry::output_kind('Casque bureau'), 'headphone');
 is(Plugins::Bluetooth::Registry::output_kind('Enceinte cuisine'), 'speaker');
-is(Plugins::Bluetooth::Registry::player_mac('D8:3A:DD:2F:25:CD'), 'da:3a:dd:2f:25:cd');
+is(Plugins::Bluetooth::Registry::player_mac('02:00:00:00:00:41'), '02:01:00:00:00:41');
 is(Plugins::Bluetooth::Registry::player_mac('AA:BB:CC:DD:EE:FF'), 'aa:ba:cc:dd:ee:ff');
 is(Plugins::Bluetooth::Registry::role_from_name('Casque bureau'), 'output');
 
@@ -206,7 +206,7 @@ my $kept = { bridges => [], devices => [], links => [] };
 my $keep_rows = Plugins::Bluetooth::Registry::rows_from_paired("Device AA:BB:CC:DD:EE:22 Salon Headphones\nDevice AA:BB:CC:DD:EE:30 Enceinte cuisine\n");
 is(scalar @{ Plugins::Bluetooth::Registry::adopt_paired($kept, $keep_rows, { 'AA:BB:CC:DD:EE:22' => 1 }) }, 1);
 is($kept->{devices}[0]{address}, 'AA:BB:CC:DD:EE:30');
-is(Plugins::Bluetooth::Registry::output_local_mac({ role => 'subwoofer', address => '60:EF:AB:27:65:8A' }), '');
+is(Plugins::Bluetooth::Registry::output_local_mac({ role => 'subwoofer', address => '02:00:00:00:00:11' }), '');
 is(Plugins::Bluetooth::Registry::output_local_mac({ role => 'input', address => 'AA:BB:CC:DD:EE:01' }), '');
 is(Plugins::Bluetooth::Registry::output_local_mac({ role => 'remote', address => 'AA:BB:CC:DD:EE:02' }), '');
 is(Plugins::Bluetooth::Registry::output_local_mac({ role => 'output', bridge_id => 'audio', address => 'AA:BB:CC:DD:EE:22' }), '');
@@ -225,7 +225,7 @@ is(Plugins::Bluetooth::Registry::repair_reason("org.bluez.Error.AuthenticationRe
 is(Plugins::Bluetooth::Registry::repair_reason("Authentication Rejected\n"), 'auth_rejected');
 is(Plugins::Bluetooth::Registry::repair_reason("Authentication Canceled\n"), 'auth_canceled');
 is(Plugins::Bluetooth::Registry::repair_reason("Authentication Cancelled\n"), 'auth_canceled');
-is(Plugins::Bluetooth::Registry::repair_reason("Device 70:26:05:E3:6D:05 not available\n"), 'not_available');
+is(Plugins::Bluetooth::Registry::repair_reason("Device 02:00:00:00:00:33 not available\n"), 'not_available');
 is(Plugins::Bluetooth::Registry::repair_reason("Name: not available\n\tPaired: yes\n"), '');
 ok(Plugins::Bluetooth::Registry::removed_pending("2000\n", 1500));
 ok(!Plugins::Bluetooth::Registry::removed_pending("2000\n", 2000));
@@ -287,7 +287,7 @@ my $stale_unpaired = Plugins::Bluetooth::Registry::repair_decision({
 is($stale_unpaired->{action}, 'none');
 
 my $gone = Plugins::Bluetooth::Registry::repair_decision({
-	info => "Device 70:26:05:E3:6D:05 not available\n",
+	info => "Device 02:00:00:00:00:33 not available\n",
 	now => 1000,
 });
 is($gone->{action}, 'repair');
@@ -369,7 +369,7 @@ is($just_connected->{action}, 'repair');
 is($just_connected->{reason}, 'auth_failed');
 
 my $script = Plugins::Bluetooth::Registry::repair_script({
-	mac => '70:26:05:E3:6D:05',
+	mac => '02:00:00:00:00:33',
 	bin => '/usr/bin/bluetoothctl',
 	kind => 'headphone',
 	reason => 'key_missing',
@@ -407,15 +407,15 @@ like($speaker_script, qr/backup failed; run sudo filetool\.sh -b/);
 like($speaker_script, qr/put the device in pairing mode/);
 is(system('sh', '-n', '-c', $speaker_script), 0, 'add repair script parses');
 is(Plugins::Bluetooth::Registry::repair_script({ mac => 'nope', bin => '/usr/bin/bluetoothctl' }), '');
-is(Plugins::Bluetooth::Registry::repair_script({ mac => '70:26:05:E3:6D:05', bin => 'bluetoothctl; id' }), '');
+is(Plugins::Bluetooth::Registry::repair_script({ mac => '02:00:00:00:00:33', bin => 'bluetoothctl; id' }), '');
 
 my $remove = Plugins::Bluetooth::Registry::remove_script({
-	mac => '70:26:05:E3:6D:05',
+	mac => '02:00:00:00:00:33',
 	bin => '/usr/bin/bluetoothctl',
 });
 like($remove, qr/--timeout 8 remove/);
 like($remove, qr/--timeout 2 devices Paired/);
-like($remove, qr/lyrion-bt-remove-70:26:05:E3:6D:05\.log/);
+like($remove, qr/lyrion-bt-remove-02:00:00:00:00:33\.log/);
 unlike($remove, qr/\bpkill\b/);
 is(system('sh', '-n', '-c', $remove), 0, 'remove script parses');
 is(Plugins::Bluetooth::Registry::remove_script({ mac => 'bad', bin => '/usr/bin/bluetoothctl' }), '');
@@ -730,14 +730,14 @@ ok(Plugins::Bluetooth::Registry::add_device($voice_state, {
 	id => 'fire', name => 'Screen', role => 'input', address => 'AA:BB:CC:DD:EE:41',
 })->{ok});
 ok(Plugins::Bluetooth::Registry::attach($voice_state, {
-	device_id => 'AA:BB:CC:DD:EE:40', player_id => 'D8:3A:DD:2F:25:CA',
+	device_id => 'AA:BB:CC:DD:EE:40', player_id => '02:00:00:00:00:42',
 })->{ok});
 ok(Plugins::Bluetooth::Registry::attach($voice_state, {
 	device_id => 'fire', player_id => 'salon',
 })->{ok});
 my $voice_cfg = Plugins::Bluetooth::Registry::voice_config($voice_saved->{stored}, $voice_state);
 is($voice_cfg->{url}, 'https://lms.example/plugins/Intelligence/ingest');
-is($voice_cfg->{players}{'AA:BB:CC:DD:EE:40'}, 'd8:3a:dd:2f:25:ca');
+is($voice_cfg->{players}{'AA:BB:CC:DD:EE:40'}, '02:00:00:00:00:42');
 ok(!exists $voice_cfg->{players}{'AA:BB:CC:DD:EE:41'});
 ok(!exists $voice_cfg->{token});
 ok(!exists $voice_cfg->{voice_token});

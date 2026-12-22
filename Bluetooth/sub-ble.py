@@ -29,7 +29,7 @@ import threading
 import time
 from typing import Any, Optional
 
-MAC_HELP = "60:EF:AB:27:65:8A"
+MAC_HELP = "02:00:00:00:00:11"
 SVC_VENDOR = "5461b27b-e747-4867-bb63-6d0397e5fb57"
 CHAR_CR = "e7add780-b042-4876-aae1-112855353cc1"
 CHAR_NAME = "00002a00-0000-1000-8000-00805f9b34fb"

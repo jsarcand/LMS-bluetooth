@@ -10,15 +10,15 @@ spec.loader.exec_module(keys)
 
 PREFS = """
 devices:
-- address: 70:26:05:E3:6D:05
+- address: 02:00:00:00:00:33
   endpoint: 1
-  id: 70:26:05:E3:6D:05
+  id: 02:00:00:00:00:33
   kind: headphone
   name: LE_WH-H900N (h.ear)
-  player_id: 72:26:05:e3:6d:05
+  player_id: 02:00:00:00:00:34
   role: output
-- address: 68:13:F3:FB:82:EA
-  id: 68:13:F3:FB:82:EA
+- address: 02:00:00:00:00:22
+  id: 02:00:00:00:00:22
   name: Fire TV
   role: input
 - address: AA:BB:CC:DD:EE:01
@@ -32,8 +32,8 @@ class KeysTest(unittest.TestCase):
     def test_only_open_outputs_get_buttons(self):
         rows = keys.output_endpoints(PREFS)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["address"], "70:26:05:E3:6D:05")
-        self.assertEqual(rows[0]["player_id"], "72:26:05:e3:6d:05")
+        self.assertEqual(rows[0]["address"], "02:00:00:00:00:33")
+        self.assertEqual(rows[0]["player_id"], "02:00:00:00:00:34")
 
     def test_play_starts_when_stopped(self):
         self.assertEqual(keys.button_words("play", {"mode": "stop"}), ["play"])
@@ -81,18 +81,18 @@ class KeysTest(unittest.TestCase):
 
     def test_query_value(self):
         self.assertEqual(
-            keys.query_value("72%3A26%3A05%3Ae3%3A6d%3A05 mode stop", "mode"),
+            keys.query_value("02%3A00%3A00%3A00%3A00%3A34 mode stop", "mode"),
             "stop",
         )
         self.assertEqual(
-            keys.query_value("72%3A26%3A05%3Ae3%3A6d%3A05 title Hello%20There", "title"),
+            keys.query_value("02%3A00%3A00%3A00%3A00%3A34 title Hello%20There", "title"),
             "Hello There",
         )
-        self.assertEqual(keys.query_value("72%3A26%3A05%3Ae3%3A6d%3A05 duration", "duration"), "")
+        self.assertEqual(keys.query_value("02%3A00%3A00%3A00%3A00%3A34 duration", "duration"), "")
 
     def test_status_line(self):
         fields = keys.status_fields(
-            "72%3A26%3A05%3Ae3%3A6d%3A05 status mode%3Aplay time%3A4.5 title%3AHello%20There"
+            "02%3A00%3A00%3A00%3A00%3A34 status mode%3Aplay time%3A4.5 title%3AHello%20There"
         )
         self.assertEqual(fields["mode"], "play")
         self.assertEqual(fields["title"], "Hello There")
@@ -101,10 +101,10 @@ class KeysTest(unittest.TestCase):
 
     def test_command_uses_the_endpoint_player(self):
         self.assertEqual(
-            keys.lms_command("72:26:05:e3:6d:05", ["pause", "1"]),
-            "72:26:05:e3:6d:05 pause 1",
+            keys.lms_command("02:00:00:00:00:34", ["pause", "1"]),
+            "02:00:00:00:00:34 pause 1",
         )
-        self.assertEqual(keys.lms_command("72:26:05:e3:6d:05", []), "")
+        self.assertEqual(keys.lms_command("02:00:00:00:00:34", []), "")
 
 
 if __name__ == "__main__":

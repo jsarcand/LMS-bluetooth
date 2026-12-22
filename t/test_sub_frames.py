@@ -24,7 +24,7 @@ class Frames(unittest.TestCase):
 
     def test_progress_snapshot(self):
         partial = H.progress_body(
-            {"address": "60:EF:AB:27:65:8A"},
+            {"address": "02:00:00:00:00:11"},
             {"level": 38},
             ["mode", "phase", "polarity", "lowpass"],
         )
@@ -33,7 +33,7 @@ class Frames(unittest.TestCase):
         self.assertFalse(partial["complete"])
         self.assertFalse(partial["settings_readable"])
         done = H.progress_body(
-            {"address": "60:EF:AB:27:65:8A"},
+            {"address": "02:00:00:00:00:11"},
             {"level": 38, "mode": "music", "phase": 20, "polarity": "normal", "lowpass": 80},
             [],
         )

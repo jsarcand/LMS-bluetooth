@@ -12,7 +12,7 @@ spec.loader.exec_module(meta)
 class TrackPayloadTest(unittest.TestCase):
     def test_spotify_track_becomes_one_row(self):
         row = meta.payload(
-            "68:13:F3:FB:82:EA",
+            "02:00:00:00:00:22",
             {
                 "Title": "Release from silence",
                 "Artist": ["Patrick Buote"],
@@ -29,7 +29,7 @@ class TrackPayloadTest(unittest.TestCase):
         self.assertEqual(row["position_ms"], 73852)
 
     def test_unknown_duration_is_dropped(self):
-        row = meta.payload("68:13:F3:FB:82:EA", {"Title": "PrimeVideo", "Duration": 4294967295}, "playing", 6014408)
+        row = meta.payload("02:00:00:00:00:22", {"Title": "PrimeVideo", "Duration": 4294967295}, "playing", 6014408)
         self.assertEqual(row["duration_ms"], 0)
         self.assertEqual(row["position_ms"], 6014408)
 
@@ -48,25 +48,25 @@ class TrackPayloadTest(unittest.TestCase):
         self.assertFalse(meta.volume_moved(loud, dict(loud)))
 
     def test_position_moves_when_two_seconds_pass(self):
-        first = meta.payload("68:13:F3:FB:82:EA", {"Title": "Release from silence", "Duration": 137642}, "playing", 73852)
-        later = meta.payload("68:13:F3:FB:82:EA", {"Title": "Release from silence", "Duration": 137642}, "playing", 76000)
+        first = meta.payload("02:00:00:00:00:22", {"Title": "Release from silence", "Duration": 137642}, "playing", 73852)
+        later = meta.payload("02:00:00:00:00:22", {"Title": "Release from silence", "Duration": 137642}, "playing", 76000)
         self.assertFalse(meta.changed(first, later))
         self.assertTrue(meta.position_moved(first, later))
 
     def test_empty_title_does_not_count_as_a_change(self):
-        current = meta.payload("68:13:F3:FB:82:EA", {"Title": "Release from silence", "Artist": "Patrick Buote"}, "playing")
-        gap = meta.payload("68:13:F3:FB:82:EA", {}, "paused")
+        current = meta.payload("02:00:00:00:00:22", {"Title": "Release from silence", "Artist": "Patrick Buote"}, "playing")
+        gap = meta.payload("02:00:00:00:00:22", {}, "paused")
         self.assertFalse(meta.changed(current, gap))
 
     def test_new_title_counts_as_a_change(self):
-        first = meta.payload("68:13:F3:FB:82:EA", {"Title": "Release from silence"}, "playing")
-        second = meta.payload("68:13:F3:FB:82:EA", {"Title": "Next song", "Artist": "Someone"}, "playing")
+        first = meta.payload("02:00:00:00:00:22", {"Title": "Release from silence"}, "playing")
+        second = meta.payload("02:00:00:00:00:22", {"Title": "Next song", "Artist": "Someone"}, "playing")
         self.assertTrue(meta.changed(first, second))
 
     def test_address_comes_from_the_bluez_path(self):
         self.assertEqual(
-            meta.address_from_path("/org/bluez/hci0/dev_68_13_F3_FB_82_EA"),
-            "68:13:F3:FB:82:EA",
+            meta.address_from_path("/org/bluez/hci0/dev_02_00_00_00_00_22"),
+            "02:00:00:00:00:22",
         )
 
 

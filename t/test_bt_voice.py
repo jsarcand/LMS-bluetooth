@@ -17,7 +17,7 @@ voice = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(voice)
 
 TOKEN = "test-token-value"
-PLAYER = "d8:3a:dd:2f:25:ca"
+PLAYER = "02:00:00:00:00:42"
 INGEST = "http://127.0.0.1:9000/plugins/Intelligence/ingest"
 
 
